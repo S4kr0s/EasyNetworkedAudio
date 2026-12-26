@@ -102,23 +102,27 @@ public sealed partial class Stage : Grid {
     }
 }
 
-/// A breath of colour from both sides. At a tenth of full strength a gradient has only about 25 steps, which a good screen shows as stripes. So every pixel gets its own point for rounding up or down, and the eye sees the values in between.
+/// A breath of colour from both sides, grey in the middle. A gradient this faint has only about 25 steps, which a good screen shows as stripes.
+/// So every pixel is rounded with its own noise, and the veil is equally strong everywhere: Windows rounds once more when it lays it over the window, and that way it rounds the same everywhere.
 public sealed partial class Haze : Grid {
-    private const double Strength = 0.1, Reach = 0.48; private readonly ImageBrush brush = new() { Stretch = Stretch.Fill }; private Color left, right; private XamlRoot? root; private (int, int, Color, Color) drawn;
+    private const int Veil = 26; private readonly ImageBrush brush = new() { Stretch = Stretch.Fill }; private Color left, right; private double grey; private XamlRoot? root; private (int, int, Color, Color, double) drawn;
     public Haze() {
         CornerRadius = new(8); IsHitTestVisible = false; Background = brush; SizeChanged += (_, _) => Draw();
         Loaded += (_, _) => { root = XamlRoot; root.Changed += Rescaled; Draw(); }; Unloaded += (_, _) => { if (root != null) root.Changed -= Rescaled; root = null; };
     }
     private void Rescaled(XamlRoot r, XamlRootChangedEventArgs e) => Draw();
-    public void Set(Color from, Color to) { left = from; right = to; Draw(); }
+    public void Set(Color from, Color to, bool dark) { left = from; right = to; grey = dark ? 40 : 251; Draw(); } // the card's own grey
     private void Draw() {
-        var scale = XamlRoot?.RasterizationScale ?? 1; int w = (int)Math.Round(ActualWidth * scale), h = (int)Math.Round(ActualHeight * scale); if (w < 2 || h < 2 || drawn == (w, h, left, right)) return; drawn = (w, h, left, right);
-        var line = new float[w * 4]; for (var x = 0; x < w; x++) {
-            var at = (double)x / (w - 1); var c = at < 0.5 ? left : right; var a = Math.Max(0, 1 - Math.Min(at, 1 - at) / Reach) * Strength;
-            line[x * 4] = (float)(c.B * a); line[x * 4 + 1] = (float)(c.G * a); line[x * 4 + 2] = (float)(c.R * a); line[x * 4 + 3] = (float)(255 * a);
+        var scale = XamlRoot?.RasterizationScale ?? 1; int w = (int)Math.Round(ActualWidth * scale), h = (int)Math.Round(ActualHeight * scale); if (w < 2 || h < 2 || drawn == (w, h, left, right, grey)) return; drawn = (w, h, left, right, grey);
+        const double Round = 0.25; var full = Math.Sqrt(1 + Round * Round) - Round; // the curve's bend in the middle, so that no edge shows there
+        var line = new float[w * 3]; for (var x = 0; x < w; x++) {
+            var at = 2.0 * x / (w - 1) - 1; var c = at < 0 ? left : right; var much = (Math.Sqrt(at * at + Round * Round) - Round) / full; float Mix(byte v) => (float)((grey + (v - grey) * much) * Veil / 255 + 0.5);
+            line[x * 3] = Mix(c.B); line[x * 3 + 1] = Mix(c.G); line[x * 3 + 2] = Mix(c.R);
         }
-        // One point for all four channels keeps the colour within its alpha, as premultiplied pixels must be.
-        var pixels = new byte[w * h * 4]; for (int y = 0, i = 0; y < h; y++) for (var x = 0; x < w; x++) { var n = 0.06711056 * x + 0.00583715 * y; n = 52.9829189 * (n - Math.Floor(n)); var point = (float)(n - Math.Floor(n)); for (var k = 0; k < 4; k++, i++) pixels[i] = (byte)(line[x * 4 + k] + point); }
+        // The difference of neighbouring random numbers is noise without coarse patches.
+        var random = new Random(1); var pixels = new byte[w * h * 4]; Span<float> last = stackalloc float[3]; for (int y = 0, i = 0; y < h; y++) for (var x = 0; x < w; x++) {
+            for (var k = 0; k < 3; k++) { var n = random.NextSingle(); pixels[i++] = (byte)Math.Clamp(line[x * 3 + k] + n - last[k], 0, Veil); last[k] = n; } pixels[i++] = Veil;
+        }
         var bitmap = new WriteableBitmap(w, h); using (var to = bitmap.PixelBuffer.AsStream()) to.Write(pixels); bitmap.Invalidate(); brush.ImageSource = bitmap;
     }
 }
