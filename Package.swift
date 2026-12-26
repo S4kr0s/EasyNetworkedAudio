@@ -5,7 +5,9 @@ let package = Package(
     name: "EasyNetworkedAudio",
     defaultLocalization: "en",
     platforms: [.macOS(.v15)],
-    dependencies: [.package(url: "https://github.com/S4kr0s/EasyKit.git", exact: "1.0.1")],
+    dependencies: [
+        .package(url: "https://github.com/S4kr0s/EasyKit.git", exact: "1.0.1"),
+    ],
     targets: [
         // The engine both apps share. The Windows app builds the same files with MSBuild (app/Windows).
         .target(name: "ENACore", path: "packages/core", exclude: ["tests", "vendor/monocypher/LICENCE.md"], sources: ["src", "vendor"], publicHeadersPath: "include",
