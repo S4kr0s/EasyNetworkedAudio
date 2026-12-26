@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>EasyNetworkedAudio</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>de.sakros.EasyNetworkedAudio</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>de</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>EasyNetworkedAudio</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>2</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>EasyNetworkedAudio sends the sound of this Mac, or of an app you choose, to your connected computers.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 Sakros. GPL-3.0.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>EasyNetworkedAudio finds your other computers and exchanges encrypted sound with them.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>EasyNetworkedAudio sends the inputs you choose to your connected computers.</string>
+	<key>SUFeedURL</key>
+	<string>https://github.com/S4kr0s/EasyNetworkedAudio/releases/latest/download/appcast.xml</string>
+</dict>
+</plist>

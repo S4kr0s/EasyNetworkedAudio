@@ -1,0 +1,91 @@
+# Pushing a tag vX.Y.Z (matching VERSION) builds the Mac and the Windows app and publishes both in one GitHub Release.
+# It becomes "latest", where both apps look for updates. Secrets live in the `release` environment: docs/RELEASING.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    runs-on: macos-26 # EasyKit's glass needs the macOS 26 SDK; the app still runs on macOS 15
+    environment: release
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the build number is the commit count
+      - name: Tag matches VERSION
+        run: '[ "$GITHUB_REF_NAME" = "v$(cat VERSION)" ]'
+      - name: Import the Developer ID certificates
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          umask 077; keychain="$RUNNER_TEMP/release.keychain-db"; password=$(uuidgen)
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/pkgbuild
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+      - name: Test
+        run: scripts/texts.py && scripts/core-tests.sh && swift test
+      - name: Build, sign, notarize, write the appcast
+        env:
+          SIGN_ID: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          INSTALLER_ID: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          NOTARY_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: scripts/release.sh
+      - uses: actions/upload-artifact@v5
+        with: { name: mac, path: build/release/, if-no-files-found: error }
+      - name: Remove the keychain and keys
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true; rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"
+
+  windows: # not signed: there is no certificate for Windows
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag matches VERSION
+        shell: bash
+        run: '[ "$GITHUB_REF_NAME" = "v$(tr -d "\r\n" < VERSION)" ]'
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      - name: Build the app and its setup
+        run: app\Windows\build.ps1
+      - name: Test
+        run: build\windows\x64\Release\ena-tests.exe; exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v5
+        with: { name: windows, path: build/windows/setup/, if-no-files-found: error }
+
+  publish:
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v6
+        with: { path: release, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION); notes=$(awk -v v="$version" '/^## / {on=($2==v); next} on' CHANGELOG.md)
+          gh release create "$GITHUB_REF_NAME" --latest --verify-tag --title "EasyNetworkedAudio $version" --notes "$notes" release/*

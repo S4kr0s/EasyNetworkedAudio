@@ -1,0 +1,3 @@
+"NSLocalNetworkUsageDescription" = "EasyNetworkedAudio findet deine anderen Computer und tauscht mit ihnen verschlüsselten Ton aus.";
+"NSMicrophoneUsageDescription" = "EasyNetworkedAudio schickt die Eingänge, die du auswählst, an deine verbundenen Computer.";
+"NSAudioCaptureUsageDescription" = "EasyNetworkedAudio schickt den Ton dieses Macs oder einer App, die du auswählst, an deine verbundenen Computer.";

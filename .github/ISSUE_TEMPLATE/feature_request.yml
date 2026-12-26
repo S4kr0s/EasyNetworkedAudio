@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest something EasyNetworkedAudio could do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: The task or situation, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could EasyNetworkedAudio help?
+      description: Your idea, if you have one. Screenshots or examples from other apps are welcome.
+  - type: input
+    id: systems
+    attributes:
+      label: Your systems
+      placeholder: e.g. macOS 26.1 and Windows 11

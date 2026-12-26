@@ -1,0 +1,14 @@
+id: easynetworkedaudio.unit
+name: Audio engine and transport
+kind: unit
+targets: [mac]
+runner:
+  adapter: generic
+  command: >-
+    if xcode-select -p | grep -q CommandLineTools; then export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; fi;
+    rm -f .build/xunit*.xml; scripts/core-tests.sh && make -C plugin -j4 test &&
+    ENA_TEST_DRIVER="$PWD/.build/mic/EasyNetworkMic.driver/Contents/MacOS/EasyNetworkMic" swift test --xunit-output .build/xunit.xml
+  junit: .build/xunit-swift-testing.xml
+budget:
+  tests: 8m
+  test: 1m

@@ -1,0 +1,175 @@
+// A sender, a jittery network and a device on two different clocks, simulated in virtual time.
+#include "../src/playout.h"
+#include "test.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <deque>
+#include <random>
+
+using ena::Playout;
+namespace {
+struct Setup {
+    double from = 48000, to = 48000, drift = 0;          // drift: how much faster the sender's clock runs
+    unsigned packet = 32, block = 32, repeat = 32;       // repeat: frames each packet carries again
+    double network = 0.0002, jitter = 0.0002, loss = 0, seconds = 20, stallAt = -1, stall = 0, stallEvery = 1e9;
+    double skipAt = -1, skip = 0, skipEvery = 1e9, wobble = 0, pauseAt = 1e9, pause = 0; // the sender's own clock for frames stands still for `pause`; the device leaves out this much time; its time stamps are off by up to `wobble`
+    double hz = 1000; float right = 1; bool noise = false; // right: that channel as a multiple of the left one; noise instead of a tone
+    ena::PlayoutPolicy policy{0.0005, 0.015};
+};
+struct Outcome { double silent = 0, latency = 0, worstLatency = 0, thdn = 0; uint64_t gaps = 0, repaired = 0; double drift = 0; std::vector<float> left; int marred = 0; };
+
+Outcome simulate(const Setup &s, unsigned seed = 1) {
+    Playout playout(s.from, s.to, s.policy); std::mt19937 random(seed); std::uniform_real_distribution<double> uniform(0, 1);
+    struct InFlight { double at; uint64_t first; }; std::vector<InFlight> wire; Outcome o{};
+    const double sender = s.from * (1 + s.drift); std::vector<float> samples((s.packet + s.repeat) * 2), out(s.block * 2);
+    auto tone = [&](double frame) {
+        if (s.noise) { uint64_t h = (uint64_t(frame) + 1) * 0x9E3779B97F4A7C15ull; h = (h ^ h >> 30) * 0xBF58476D1CE4E5B9ull; h = (h ^ h >> 27) * 0x94D049BB133111EBull; return float(double(h >> 32) / 4294967296.0 - 0.5); }
+        return float(0.5 * std::sin(2 * 3.14159265358979 * s.hz * frame / s.from));
+    };
+    uint64_t sent = 0; double worst = 0, sum = 0, nextSkip = s.skipAt; int count = 0;
+    for (uint64_t block = 0; block * s.block / s.to < s.seconds; ++block) {
+        const double t = 0.05 + block * s.block / s.to;
+        if (nextSkip > 0 && t > nextSkip) { nextSkip += s.skipEvery; block += uint64_t(s.skip * s.to / s.block); continue; } // the device asks now; the block is heard one block later
+        auto late = [&](uint64_t frame) { return frame / sender > s.pauseAt ? s.pause : 0; };
+        while ((sent + s.packet) / sender + late(sent) <= t) {
+            const double ready = (sent + s.packet) / sender + late(sent); double arrives = ready + s.network + s.jitter * uniform(random);
+            if (const double since = ready - s.stallAt; s.stallAt > 0 && since > 0 && std::fmod(since, s.stallEvery) < s.stall) arrives = ready - std::fmod(since, s.stallEvery) + s.stall + s.network;
+            if (uniform(random) >= s.loss) wire.push_back({arrives, sent});
+            sent += s.packet;
+        }
+        std::sort(wire.begin(), wire.end(), [](auto &a, auto &b) { return a.at < b.at; });
+        while (!wire.empty() && wire.front().at <= t) {
+            const uint64_t first = wire.front().first; const int64_t arrived = int64_t(wire.front().at * 1e9) + 1; wire.erase(wire.begin());
+            for (unsigned i = 0; i < s.packet; ++i) samples[2 * i + 1] = s.right * (samples[2 * i] = tone(double(first + i)));
+            playout.setCapture(first, int64_t((first / sender + late(first)) * 1e9) + 1);
+            playout.write(first, samples.data(), s.packet, arrived);
+            if (s.repeat && first >= s.repeat) {
+                for (unsigned i = 0; i < s.repeat; ++i) samples[2 * i + 1] = s.right * (samples[2 * i] = tone(double(first - s.repeat + i)));
+                playout.write(first - s.repeat, samples.data(), s.repeat, 0);
+            }
+        }
+        playout.read(out.data(), s.block, int64_t(t * 1e9) + 1, int64_t((t + s.block / s.to + (block % 7 == 0 ? s.wobble * (2 * uniform(random) - 1) : 0)) * 1e9));
+        for (unsigned i = 0; i < s.block; ++i) o.left.push_back(out[2 * i]);
+        if (t > 1 && std::all_of(out.begin(), out.end(), [](float v) { return std::fabs(v) < 1e-6f; })) o.silent += s.block / s.to;
+        if (t > s.seconds * 0.5 && playout.playing && out[2 * s.block - 2] != 0) { const double l = playout.latencyMs; worst = std::max(worst, l); sum += l; ++count; }
+    }
+    // Fit the tone in short pieces of the last second (the speed changes by a few ppm); what remains is noise and distortion.
+    const size_t piece = size_t(s.to / 50), from = o.left.size() - piece * 50; double noise = 0, signal = 0;
+    for (int k = 0; k < 50; ++k) {
+        const float *x = o.left.data() + from + k * piece; double least = 1e18, power = 0;
+        for (int ppm = -60; ppm <= 60; ++ppm) {
+            const double w = 2 * 3.14159265358979 * s.hz * sender / s.from / s.to * (1 + ppm * 0.5e-6); double cc = 0, ss = 0, cs = 0, xc = 0, xs = 0, residual = 0, fitted = 0;
+            for (size_t i = 0; i < piece; ++i) { const double c = std::cos(w * i), q = std::sin(w * i); cc += c * c; ss += q * q; cs += c * q; xc += x[i] * c; xs += x[i] * q; }
+            const double det = cc * ss - cs * cs, a = (xc * ss - xs * cs) / det, b = (xs * cc - xc * cs) / det;
+            for (size_t i = 0; i < piece; ++i) { const double fit = a * std::cos(w * i) + b * std::sin(w * i); fitted += fit * fit; residual += (x[i] - fit) * (x[i] - fit); }
+            if (residual < least) { least = residual; power = fitted; }
+        }
+        noise += least; signal += power;
+    }
+    // Pieces of 5 ms in which anything but the tone can be heard.
+    for (size_t at = size_t(s.to), n = size_t(s.to / 200); at + n <= o.left.size(); at += n) {
+        const double w = 2 * 3.14159265358979 * s.hz / s.to; double cc = 0, ss = 0, cs = 0, xc = 0, xs = 0, xx = 0; for (size_t i = 0; i < n; ++i) { const double c = std::cos(w * i), q = std::sin(w * i), x = o.left[at + i]; cc += c * c; ss += q * q; cs += c * q; xc += x * c; xs += x * q; xx += x * x; }
+        const double det = cc * ss - cs * cs, a = (xc * ss - xs * cs) / det, b = (xs * cc - xc * cs) / det; if (xx - a * xc - b * xs > 0.001 * 0.125 * n || xx < 0.85 * 0.125 * n) ++o.marred;
+    }
+    const double best = 10 * std::log10(noise / signal);
+    o.thdn = best; o.latency = sum / count; o.worstLatency = worst; o.gaps = playout.gaps; o.repaired = playout.repaired; o.drift = playout.driftPpm;
+    if (std::getenv("VERBOSE")) std::printf("   %g->%g drift %g block %u: %.2f ms worst %.2f, gaps %llu repaired %llu, %.1f dB, %.1f ppm, %d pieces marred\n", s.from, s.to, s.drift * 1e6, s.block, o.latency, o.worstLatency, (unsigned long long)o.gaps, (unsigned long long)o.repaired, o.thdn, o.drift, o.marred);
+    return o;
+}
+} // namespace
+
+TEST(playout_wired_latency_is_a_few_blocks) {
+    const Outcome o = simulate({}); // 0.67 capture + 0.4 network + 0.5 margin + 0.67 playback + 0.5 filter + up to one packet of alignment = about 3.4 ms
+    CHECK(o.gaps == 0, o.gaps); CHECK(o.latency < 3.6, o.latency); CHECK(o.worstLatency < 4.0, o.worstLatency);
+    return {};
+}
+TEST(playout_follows_a_drifting_clock) {
+    for (double drift : {-120e-6, 40e-6, 120e-6}) {
+        Setup s; s.drift = drift; s.seconds = 90; const Outcome o = simulate(s);
+        CHECK(o.gaps == 0, o.gaps); CHECK(o.latency < 4.0, o.latency); CHECK(std::fabs(o.drift - drift * 1e6) < 25, o.drift);
+    }
+    return {};
+}
+TEST(playout_is_clean_at_different_rates) {
+    struct { double from, to, hz, limit; } cases[] = {{48000, 48000, 1000, -90}, {48000, 48000, 10000, -80}, {48000, 44100, 1000, -84}, {44100, 48000, 1000, -84}, {96000, 48000, 5000, -85}, {44100, 48000, 15000, -70}};
+    for (auto &c : cases) {
+        Setup s; s.from = c.from; s.to = c.to; s.hz = c.hz; s.jitter = 0; s.seconds = 60; const Outcome o = simulate(s); if (std::getenv("VERBOSE")) std::printf("   tone %g\n", c.hz);
+        if (o.gaps || o.thdn > c.limit) return failed("from rate", c.from) + failed("to rate", c.to) + failed("tone", c.hz) + failed("gaps", double(o.gaps)) + failed("noise and distortion dB", o.thdn);
+    }
+    return {};
+}
+TEST(playout_repairs_single_losses_without_a_gap) {
+    Setup s; s.loss = 0.01; s.policy.floor = 0.001; const Outcome o = simulate(s);
+    CHECK(o.repaired > 1000, o.repaired); CHECK(o.gaps < 12, o.gaps); CHECK(o.latency < 5, o.latency);
+    return {};
+}
+TEST(playout_adapts_to_wifi_jitter) {
+    Setup s; s.packet = 128; s.repeat = 32; s.jitter = 0.008; s.network = 0.002; s.seconds = 60; s.policy = {0.0005, 0.04}; const Outcome o = simulate(s);
+    CHECK(o.gaps < 25, o.gaps); CHECK(o.latency < 22, o.latency);
+    return {};
+}
+TEST(playout_recovers_from_a_stall) {
+    Setup s; s.stallAt = 5; s.stall = 0.08; s.seconds = 30; const Outcome o = simulate(s);
+    CHECK(o.gaps <= 3, o.gaps); CHECK(o.latency < 20, o.latency); // back near the margin, not 80 ms behind for good
+    return {};
+}
+TEST(playout_fastest_forgives_one_stall_but_not_many) {
+    Setup s; s.policy = {0.0003, 0.02, 1}; s.stallAt = 10.5; s.stall = 0.012; s.seconds = 14; const Outcome once = simulate(s); // measured from second 7
+    CHECK(once.gaps == 0 && once.repaired > 0, once.gaps); CHECK(once.latency < 4.5, once.latency);
+    s.stallAt = 2; s.stallEvery = 3; s.seconds = 60; const Outcome often = simulate(s);
+    CHECK(often.gaps <= 3, often.gaps); CHECK(often.latency < 17, often.latency);
+    return {};
+}
+TEST(playout_a_skipping_device_does_not_make_sound_late) {
+    Setup s; s.skipAt = 1; s.skip = 0.045; s.skipEvery = 1.7; s.seconds = 30; const Outcome o = simulate(s);
+    CHECK(o.latency < 4.5, o.latency); CHECK(o.gaps <= 19, o.gaps); // late for a moment only, and one gap each: the device made it
+    for (double skip : {0.25, 0.4, 1.0, 3.0}) { s = {}; s.skipAt = 5; s.skip = skip; s.seconds = 12; const Outcome l = simulate(s); CHECK(l.gaps <= 1, l.gaps); CHECK(l.silent < 0.045, l.silent); CHECK(l.latency < 4.5, l.latency); }
+    s = {}; s.wobble = 0.005; const Outcome w = simulate(s); CHECK(w.gaps == 0, w.gaps); CHECK(w.latency < 4, w.latency);
+    return {};
+}
+TEST(playout_early_stalls_are_not_taken_for_clock_drift) {
+    Setup s; s.policy = {0.0003, 0.02, 1}; s.stallAt = 1; s.stall = 0.006;
+    for (double every : {0.4, 0.9, 2.1}) for (double seconds : {11., 40.}) { s.stallEvery = every; s.seconds = seconds; const Outcome o = simulate(s); CHECK(std::fabs(o.drift) < 10, o.drift); }
+    s.stall = 0.03; s.stallEvery = 0.4; s.seconds = 11; const Outcome o = simulate(s); CHECK(std::fabs(o.drift) < 200, o.drift); // more than the margin may cover: gaps stay, but the speed must not run away
+    return {};
+}
+TEST(playout_high_rates_have_room_for_long_waits) {
+    for (double rate : {96000., 192000.}) { Setup s; s.from = s.to = rate; s.packet = s.repeat = 80; s.block = 1024; s.policy = {0.012, 0.150}; s.stallAt = 5; s.stall = 0.1; s.stallEvery = 1.5; s.seconds = 14; const Outcome o = simulate(s); CHECK(o.gaps <= 4, o.gaps); CHECK(o.thdn < -40, o.thdn); CHECK(o.latency > 90 && o.latency < 200, o.latency); }
+    return {};
+}
+TEST(playout_goes_on_after_the_sender_paused) {
+    for (double pause : {0.1, 0.7, 1.5, 5.0}) for (int forgive : {0, 1}) { Setup s; s.policy = {0.0003, 0.02, forgive}; s.pauseAt = 4; s.pause = pause; s.seconds = 6 + pause; const Outcome o = simulate(s); CHECK(o.gaps <= 1, o.gaps); CHECK(o.silent < pause + 0.05, o.silent - pause); CHECK(o.latency < 5 || pause > 1, o.latency); }
+    return {};
+}
+TEST(playout_a_late_packet_is_not_heard) {
+    for (double hz : {220., 997., 3000.}) for (double rate : {44100., 48000., 96000.}) {
+        Setup s; s.from = rate; s.hz = hz; s.policy = {0.0003, 0.02, 1}; s.stallAt = 3; s.stall = 0.009; s.stallEvery = 9.1; s.seconds = 40; Outcome o = simulate(s); CHECK(o.gaps == 0, o.gaps); CHECK(o.repaired > 300, o.repaired); CHECK(o.marred <= 1, o.marred);
+    }
+    return {};
+}
+TEST(playout_a_late_packet_is_not_heard_with_the_channels_reversed) {
+    Setup s; s.hz = 220; s.right = -1; s.policy = {0.0003, 0.02, 1}; s.stallAt = 3; s.stall = 0.009; s.stallEvery = 9.1; s.seconds = 40; const Outcome o = simulate(s); CHECK(o.gaps == 0, o.gaps); CHECK(o.repaired > 300, o.repaired); CHECK(o.marred <= 1, o.marred);
+    return {};
+}
+TEST(playout_deep_bass_is_repeated_by_whole_waves) {
+    Setup s; s.hz = 50; s.policy = {0.0003, 0.02, 1}; s.stallAt = 3; s.stall = 0.009; s.seconds = 6; const Outcome o = simulate(s); CHECK(o.gaps == 0, o.gaps); CHECK(o.repaired > 900 && o.repaired < 1100, o.repaired); // one wave has 960 frames
+    return {};
+}
+TEST(playout_noise_does_not_stay_late_after_a_stall) { // no place in it is like another
+    Setup s; s.noise = true; s.policy = {0.0003, 0.02, 1}; s.stallAt = 5; s.stall = 0.015; s.seconds = 17; const Outcome o = simulate(s); CHECK(o.gaps == 0 && o.repaired > 0, o.gaps); CHECK(o.worstLatency < 5, o.worstLatency); // measured from second 8.5
+    s.drift = -120e-6; s.stallAt = 40; s.seconds = 46; const Outcome d = simulate(s); CHECK(std::fabs(d.drift + 120) < 30, d.drift); // the way back is no clock drift
+    return {};
+}
+TEST(playout_large_device_blocks_need_no_more_than_themselves) {
+    Setup s; s.block = 512; const Outcome o = simulate(s); // the block must exist when asked for and is heard a block later: 21.3 ms, the rest as above
+    CHECK(o.gaps == 0, o.gaps); CHECK(o.latency < 24, o.latency);
+    s.wobble = 0.005; const Outcome w = simulate(s); CHECK(w.gaps == 0, w.gaps); s.skipAt = 5; s.skip = 0.06; const Outcome k = simulate(s); CHECK(k.gaps <= 1, k.gaps); CHECK(k.latency < 24, k.latency);
+    return {};
+}
+TEST(playout_stops_quietly_and_starts_again) {
+    Setup s; s.stallAt = 5; s.stall = 1; s.seconds = 12; const Outcome o = simulate(s);
+    float peak = 0, step = 0; for (size_t i = 48000; i + 1 < o.left.size(); ++i) { peak = std::max(peak, std::fabs(o.left[i])); step = std::max(step, std::fabs(o.left[i + 1] - o.left[i])); }
+    CHECK(peak < 0.56, peak); CHECK(step < 0.12, step); CHECK(o.latency < 20, o.latency); // a click would be a step of up to 0.5
+    return {};
+}
