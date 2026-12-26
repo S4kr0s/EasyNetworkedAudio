@@ -104,8 +104,8 @@ const Port *Catalog::find(const std::vector<Port> &list, const std::string &id) 
 namespace {
 
 struct Notifier : RuntimeClass<RuntimeClassFlags<ClassicCom>, IMMNotificationClient> {
-    HANDLE changed; explicit Notifier(HANDLE h) : changed(h) {}
-    HRESULT tell() { SetEvent(changed); return S_OK; }
+    Handle changed; explicit Notifier(HANDLE h) { DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &changed.raw, 0, FALSE, DUPLICATE_SAME_ACCESS); } // its own: Windows may still call while the watcher ends
+    HRESULT tell() { SetEvent(changed.raw); return S_OK; }
     STDMETHOD(OnDeviceStateChanged)(LPCWSTR, DWORD) override { return tell(); }
     STDMETHOD(OnDeviceAdded)(LPCWSTR) override { return tell(); }
     STDMETHOD(OnDeviceRemoved)(LPCWSTR) override { return tell(); }
@@ -141,7 +141,9 @@ class Apps {
             }
         }
         managers = std::move(kept);
-        std::erase_if(members, [](auto &m) { return ended(m.second.handle); }); std::erase_if(roots, [](auto &r) { return ended(r.second.handle); });
+        // Those that may not be watched, such as an app run as administrator, count as ended once they have no stream: their number may belong to another one next.
+        std::erase_if(members, [&](auto &m) { return m.second.handle.raw ? ended(m.second.handle) : !playing.count(m.first); });
+        std::erase_if(roots, [&](auto &r) { return r.second.handle.raw ? ended(r.second.handle) : std::none_of(members.begin(), members.end(), [&](auto &m) { return m.second.root == r.first; }); });
         std::erase_if(members, [&](auto &m) { return !roots.count(m.second.root); }); // its first process has ended but it plays on: look for its place again
         for (auto &[_, r] : roots) r.playing = false;
         if (std::any_of(playing.begin(), playing.end(), [&](auto &p) { return !members.count(p.first); })) { snapshot(); for (auto &[process, _] : playing) if (!members.count(process)) adopt(process); }
@@ -159,7 +161,7 @@ class Apps {
     struct Root { Handle handle; std::string exe, key, name; bool playing = false; };
     struct Member { Handle handle; DWORD root = 0; };
     struct Process { DWORD parent; std::wstring exe; };
-    static bool ended(const Handle &h) { return h.raw && WaitForSingleObject(h.raw, 0) == WAIT_OBJECT_0; }
+    static bool ended(const Handle &h) { return WaitForSingleObject(h.raw, 0) == WAIT_OBJECT_0; }
     static uint64_t born(DWORD process) {
         const Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process)); FILETIME made{}, x, y, z; if (h.raw) GetProcessTimes(h.raw, &made, &x, &y, &z);
         return uint64_t(made.dwHighDateTime) << 32 | made.dwLowDateTime;
@@ -252,7 +254,7 @@ Capture::Capture(ena_engine *engine, const Port &port, const SendRoute &route, e
             throw Issue{"System audio is being prepared."};
         }
     }
-    else { if (port.device.empty()) check(AUDCLNT_E_DEVICE_INVALIDATED); openShared(port.device, mode, system ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0, client, format); rate = int(format->nSamplesPerSec); channels = format->nChannels; pauses = system; }
+    else { if (port.device.empty()) check(AUDCLNT_E_DEVICE_INVALIDATED); openShared(port.device, mode, system ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0, client, format); rate = int(format->nSamplesPerSec); channels = format->nChannels; pauses = system; if (channels < 1) check(AUDCLNT_E_UNSUPPORTED_FORMAT); }
     loopback = system || app;
     if (loopback) { left = 0; right = std::min(1, channels - 1); }
     else if (channels == 1) left = right = 0;
@@ -277,7 +279,7 @@ HRESULT Capture::run() {
         while ((r = capture->GetBuffer(&data, &frames, &flags, &position, &stamp)) == S_OK) {
             const int64_t time = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR ? now() - int64_t(frames * 1e9 / rate) : int64_t(stamp) * 100, from = line.written(); const int missing = line.before(time, int(frames));
             if (missing > 0) silence(missing, from);
-            if (missing < 0) return AUDCLNT_E_RESOURCES_INVALIDATED; // the computer slept or hung: a new stream starts clean
+            if (missing < 0) { capture->ReleaseBuffer(frames); return AUDCLNT_E_RESOURCES_INVALIDATED; } // the computer slept or hung: a new stream starts clean
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) silence(int(frames), time);
             else { const auto *x = reinterpret_cast<const float *>(data); ena_source_write(source, x + left, x + right, channels, int(frames), time - delay); }
             capture->ReleaseBuffer(frames);
@@ -298,7 +300,7 @@ Playback::Playback(ena_engine *engine, uint64_t peer, int stream, const Port &po
 Playback::~Playback() { stop(); ena_sink_destroy(sink); }
 
 HRESULT Playback::run() {
-    BYTE *data = nullptr; UINT64 frequency = 0, written = 0; HRESULT r = clock->GetFrequency(&frequency); if (FAILED(r)) return r;
+    BYTE *data = nullptr; UINT64 frequency = 0, written = 0; HRESULT r = clock->GetFrequency(&frequency); if (FAILED(r) || !frequency) return FAILED(r) ? r : E_FAIL;
     const UINT32 begin = std::min(period, buffer); r = render->GetBuffer(begin, &data); if (FAILED(r)) return r;
     render->ReleaseBuffer(begin, AUDCLNT_BUFFERFLAGS_SILENT); written = begin; r = client->Start(); if (FAILED(r)) return r;
     HeardClock device; int64_t woke = 0; int late = 0; const int64_t block = int64_t(period * 1e9 / rate);

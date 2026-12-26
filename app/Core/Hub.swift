@@ -20,11 +20,12 @@ public struct PeerState: Codable, Equatable, Sendable {
     public func cleaned() -> PeerState {
         func short(_ t: String) -> String { var r = "", bytes = 0; for c in t.unicodeScalars where c.properties.generalCategory != .control { bytes += UTF8.width(c); if bytes > 63 { break }; r.unicodeScalars.append(c) }; return r }
         func once<T, K: Hashable>(_ list: [T], _ limit: Int, _ key: (T) -> K) -> [T] { var seen = Set<K>(); return Array(list.filter { seen.insert(key($0)).inserted }.prefix(limit)) }
+        func real(_ id: String) -> Bool { id.utf8.count < 256 } // no device has a longer one
         let ours = 0..<Int(ENA_MAX_STREAMS); var s = self; s.name = short(name); s.os = short(os); s.kind = short(kind); s.app = short(app)
-        s.streams = once(streams.filter { ours.contains($0.id) }, ours.count) { $0.id }.map { .init(id: $0.id, name: short($0.name), kind: $0.kind) }
-        s.outputs = once(outputs, 32) { $0.id }.map { .init(id: $0.id, name: short($0.name), kind: $0.kind) }
-        s.playing = once(playing.filter { ours.contains($0.stream) }, ours.count) { $0.stream }.map { .init(stream: $0.stream, output: $0.output, ms: min(max($0.ms, 0), 10000)) }
-        s.muted = once(muted.filter(ours.contains), ours.count) { $0 }; s.asks = once(asks.filter { ours.contains($0.stream) }, ours.count) { $0.stream }
+        s.streams = once(streams.filter { ours.contains($0.id) }, ours.count) { $0.id }.map { .init(id: $0.id, name: short($0.name), kind: short($0.kind)) }
+        s.outputs = once(outputs.filter { real($0.id) }, 32) { $0.id }.map { .init(id: $0.id, name: short($0.name), kind: short($0.kind)) }
+        s.playing = once(playing.filter { ours.contains($0.stream) && real($0.output) }, ours.count) { $0.stream }.map { .init(stream: $0.stream, output: $0.output, ms: min(max($0.ms, 0), 10000)) }
+        s.muted = once(muted.filter(ours.contains), ours.count) { $0 }; s.asks = once(asks.filter { ours.contains($0.stream) && real($0.output) }, ours.count) { $0.stream }
         return s
     }
 }

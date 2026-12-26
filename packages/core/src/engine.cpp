@@ -133,7 +133,7 @@ void ena_sink_read(ena_sink *s, float *left, float *right, int stride, int frame
     Playout *p; do s->reading = p = s->playout; while (p != s->playout); // from here on nobody deletes it
     const int64_t asked = now(); float l = 0, r = 0;
     for (int done = 0; done < frames;) {
-        const int n = p ? std::min(frames - done, 512) : frames - done; float *x = s->scratch.data();
+        const int n = p ? std::min(frames - done, int(Playout::kBlock)) : frames - done; float *x = s->scratch.data(); // a block in one piece: all of it is needed now
         if (p) p->read(x, unsigned(n), asked, time + int64_t(done * 1e9 / s->rate));
         const float goal = s->gain.load(std::memory_order_relaxed);
         for (int i = 0; i < n; ++i) {
@@ -470,7 +470,7 @@ void ena_set_peers(ena_engine *e, const ena_peer *list, int count) {
         for (auto &old : e->peers) if (old && old->handle == handle) p = std::move(old);
         if (!p) { p = std::make_unique<ena_engine::Peer>(); p->handle = handle; p->info = list[i]; }
         copyText(p->info.name, std::string(list[i].name, strnlen(list[i].name, ENA_TEXT))); if (list[i].id) p->info.id = list[i].id;
-        const std::string hint(list[i].address, strnlen(list[i].address, ENA_TEXT)); if (hint != p->hintText) { p->hintText = hint; p->hintTime = -(1LL << 60); }
+        const std::string hint(list[i].address, strnlen(list[i].address, ENA_TEXT)); if (hint != p->hintText) { p->hintText = hint; p->hintTime = -(1LL << 60); if (hint.empty()) p->hint = {}; }
         kept.push_back(std::move(p));
     }
     // A removed peer may still have a sink; its owner destroys it later and finds the peer gone.

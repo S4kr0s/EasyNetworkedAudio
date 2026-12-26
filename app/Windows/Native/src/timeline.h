@@ -16,7 +16,7 @@ class Timeline {
     // Real frames that start at `time`. Returns how many silent frames belong before them, or -1 when the stream must start over.
     int before(int64_t time, int frames) {
         int missing = 0;
-        if (end && time - end > kLimit) return -1;
+        if (end && (time - end > kLimit || end - time > kLimit)) return -1;
         if (end && time - end > kJitter) missing = int(double(time - end) * rate / 1e9);
         end = time + length(frames); return missing;
     }
