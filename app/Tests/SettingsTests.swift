@@ -44,4 +44,6 @@ private let key = Data(1...32)
     var s = PeerState(); s.name = "A\nB" + String(repeating: "ü", count: 90); s.outputs = (0..<50).map { .init(id: "\($0 / 2)", name: "x", kind: "speaker") }; s.streams = [.init(id: 0, name: "a", kind: "app"), .init(id: 0, name: "b", kind: "app"), .init(id: 99, name: "c", kind: "app")]
     s.playing = [.init(stream: 0, output: "0", ms: 1e300), .init(stream: -1, output: "0", ms: 1)]; let c = s.cleaned()
     #expect(c.name.hasPrefix("ABü") && c.name.utf8.count <= 63 && c.outputs.count == 25 && c.streams.map(\.name) == ["a"] && c.playing.count == 1 && c.playing[0].ms == 10000)
+    var l = PeerState(); let endless = String(repeating: "x", count: 300); l.streams = [.init(id: 0, name: "a", kind: "a\np" + String(repeating: "p", count: 100))]; l.outputs = [.init(id: endless, name: "o", kind: "s"), .init(id: "real", name: "o", kind: "s\n")]; l.playing = [.init(stream: 1, output: endless, ms: 1)]
+    let d = l.cleaned(); #expect(d.streams[0].kind.utf8.count == 63 && d.outputs.map(\.id) == ["real"] && d.outputs[0].kind == "s" && d.playing.isEmpty)
 }

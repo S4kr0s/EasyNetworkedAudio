@@ -28,19 +28,19 @@ uint16_t freePort() {
     probe.close(); return next++;
 }
 // Feeds a source and drains a sink the way two audio devices would, and reports what came out.
-struct Heard { double latency; uint64_t gaps; float peak; };
-Heard playHere(ena_source *source, std::vector<ena_sink *> sinks, int ms, double rate) {
-    const int block = 48; float in[96], out[96]; const int64_t start = ena_now(); int64_t frame = 0; float peak = 0; ena_sink_stats s{}; double latency = 0;
+struct Heard { double latency; uint64_t gaps; float peak; uint64_t repaired; double drift; };
+Heard playHere(ena_source *source, std::vector<ena_sink *> sinks, int ms, double rate, int block = 48) {
+    std::vector<float> room(size_t(block) * 4); float *in = room.data(), *out = in + 2 * block; const int64_t start = ena_now(); int64_t frame = 0; float peak = 0; ena_sink_stats s{}; double latency = 0;
     while (ena_now() - start < int64_t(ms) * 1000000) {
         for (int i = 0; i < block; ++i) in[2 * i] = in[2 * i + 1] = 0.25f * std::sin(float(frame + i) * 0.05f);
         const int64_t due = start + int64_t((frame + block) * 1e9 / rate); while (ena_now() < due) std::this_thread::sleep_for(std::chrono::microseconds(100));
         ena_source_write(source, in, in + 1, 2, block, start + int64_t(frame * 1e9 / rate)); frame += block;
-        for (auto *k : sinks) { ena_sink_read(k, out, out + 1, 2, block, ena_now() + 1000000, false); for (float v : out) peak = std::max(peak, std::fabs(v)); }
+        for (auto *k : sinks) { ena_sink_read(k, out, out + 1, 2, block, ena_now() + int64_t(block * 1e9 / rate), false); for (int i = 0; i < 2 * block; ++i) peak = std::max(peak, std::fabs(out[i])); }
     }
-    ena_sink_read_stats(sinks[0], &s); if (std::getenv("VERBOSE")) std::printf("   latency %.2f margin %.2f gaps %llu\n", s.latency_ms, s.margin_ms, (unsigned long long)s.gaps); latency = s.latency_ms; return {latency, s.gaps, peak};
+    ena_sink_read_stats(sinks[0], &s); if (std::getenv("VERBOSE")) std::printf("   latency %.2f margin %.2f gaps %llu\n", s.latency_ms, s.margin_ms, (unsigned long long)s.gaps); latency = s.latency_ms; return {latency, s.gaps, peak, s.repaired, s.drift_ppm};
 }
 // On a realtime thread, as a device would: this must hold on a busy machine too.
-Heard play(ena_source *source, std::vector<ena_sink *> sinks, int ms) { Heard h{}; ena::realtimeThread("test.device", [&] { h = playHere(source, sinks, ms, 48000); }).join(); return h; }
+Heard play(ena_source *source, std::vector<ena_sink *> sinks, int ms, int block = 48) { Heard h{}; ena::realtimeThread("test.device", [&] { h = playHere(source, sinks, ms, 48000, block); }).join(); return h; }
 } // namespace
 
 TEST(secure_session_refuses_repeats_and_changes) {
@@ -118,6 +118,11 @@ TEST(audio_reaches_two_computers_with_low_latency) {
     const Heard h = play(source, {sb, sc}, 3000); CHECK(h.peak > 0.2 && h.peak < 0.3, h.peak); CHECK(h.latency > 1 && h.latency < 25, h.latency); double rate = 0; CHECK(ena_incoming(c.e, hc, 2, &rate) && rate == 48000, rate);
     ena_source_targets(source, both, 1); pause(100); play(source, {sb}, 1300); CHECK(!ena_incoming(c.e, hc, 2, nullptr), 0); CHECK(ena_incoming(b.e, hb, 2, nullptr), 0); // C was switched off, B goes on
     ena_source_destroy(source); ena_sink_destroy(sb); ena_sink_destroy(sc); return {};
+}
+TEST(a_large_device_block_is_taken_in_one_piece) {
+    uint8_t key[32]; ena_random(key, 32); Engine a(1, "A", freePort()), b(2, "B", freePort()); a.add(known(key, "B", 2, b.port)); b.add(known(key, "A", 1, 0)); const uint64_t h = ena_peer_handle(key); CHECK(until(4000, [&] { return a.online(h) && b.online(h); }), 0);
+    auto *source = ena_source_create(a.e, 0, 48000); ena_source_targets(source, &h, 1); auto *sink = ena_sink_create(b.e, h, 0, 48000, ENA_STEADY);
+    const Heard r = play(source, {sink}, 3000, 2048); ena_source_destroy(source); ena_sink_destroy(sink); CHECK(r.peak > 0.2, r.peak); CHECK(r.gaps == 0, r.gaps); CHECK(r.repaired == 0, r.repaired); return {};
 }
 TEST(a_restarted_computer_comes_back) {
     uint8_t key[32]; ena_random(key, 32); const uint16_t pa = freePort(), pb = freePort(); Engine a(1, "A", pa); a.add(known(key, "B", 2, pb)); const uint64_t h = ena_peer_handle(key); auto *source = ena_source_create(a.e, 0, 48000); ena_source_targets(source, &h, 1);

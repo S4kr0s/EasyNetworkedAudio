@@ -5,6 +5,7 @@
 #include <cstring>
 #include <thread>
 #include <windows.h>
+#include <aclapi.h> // needs windows.h before it
 
 using namespace ena;
 
@@ -57,7 +58,7 @@ TEST(damaged_text_is_refused_or_read_as_defaults) {
 TEST(numbers_and_letters_from_outside_are_real_ones) {
     for (const char *t : {"nan", "inf", "-inf", "[1,nan]", "1e999", "+1"}) CHECK(!Json::parse(t), 0); CHECK(Json::parse("-1.5e3")->num() == -1500, 0);
     const char *u = "\xEF\xBF\xBD"; auto read = [](const std::string &t) { return Json::parse("\"" + t + "\"")->str(); };
-    CHECK(read("a\xFF\xFE") == std::string("a") + u + u, 0); CHECK(read("\xC3") == u && read("\xC0\xAF") == std::string(u) + u && read("\xED\xA0\x80") == std::string(u) + u + u, 0); CHECK(read("\xC3\xBC\xE2\x82\xAC\xF0\x9F\x8E\xA7") == "\xC3\xBC\xE2\x82\xAC\xF0\x9F\x8E\xA7", 0); return {};
+    CHECK(read("a\xFF\xFE") == std::string("a") + u + u, 0); CHECK(read("\xC3") == u && read("\xC0\xAF") == std::string(u) + u && read("\xED\xA0\x80") == std::string(u) + u + u, 0); CHECK(read("\\ud83c\\u0041") == std::string(u) + "A" && read("\\ud83c\\ud83c\\udfa7") == std::string(u) + "\xF0\x9F\x8E\xA7", 0); CHECK(read("\xC3\xBC\xE2\x82\xAC\xF0\x9F\x8E\xA7") == "\xC3\xBC\xE2\x82\xAC\xF0\x9F\x8E\xA7", 0); return {};
 }
 TEST(a_settings_file_that_is_in_use_is_not_taken_for_a_missing_one) {
     const std::string profile = "test-" + hex(randomID()); const std::wstring folder = Settings::directory(profile), path = folder + L"\\settings.json"; CHECK(!Settings::load(profile), 0); Settings s; s.save(profile);
@@ -65,20 +66,33 @@ TEST(a_settings_file_that_is_in_use_is_not_taken_for_a_missing_one) {
     std::thread later([&] { Sleep(400); CloseHandle(held); }); bool same = false; try { const auto again = Settings::load(profile); same = again && *again == s; } catch (const Issue &) {} later.join();
     DeleteFileW(path.c_str()); RemoveDirectoryW(folder.c_str()); CHECK(refused, 0); CHECK(same, 0); return {};
 }
+// "D:P..." with one entry: nothing is inherited and nobody else is named.
+bool onlyMine(const std::wstring &path) {
+    PSECURITY_DESCRIPTOR d = nullptr; ACL *list = nullptr; if (GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &list, nullptr, &d)) return false;
+    SECURITY_DESCRIPTOR_CONTROL how = 0; DWORD version = 0; GetSecurityDescriptorControl(d, &how, &version); const bool mine = list && list->AceCount == 1 && (how & SE_DACL_PROTECTED); LocalFree(d); return mine;
+}
+TEST(nobody_else_can_read_the_keys) {
+    const std::string profile = "test-" + hex(randomID()); const std::wstring folder = Settings::directory(profile), path = folder + L"\\settings.json", damaged = path + L".damaged";
+    CreateDirectoryW(folder.c_str(), nullptr); Settings s; s.save(profile); const bool closed = onlyMine(folder), file = onlyMine(path); // the folder was there before, open to more
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr); DWORD n = 0; WriteFile(f, "?", 1, &n, nullptr); CloseHandle(f); const bool gone = !Settings::load(profile), copy = onlyMine(damaged);
+    DeleteFileW(path.c_str()); DeleteFileW(damaged.c_str()); RemoveDirectoryW(folder.c_str()); CHECK(closed, 0); CHECK(file, 0); CHECK(gone, 0); CHECK(copy, 0); return {};
+}
 TEST(peer_state_survives_the_trip) {
     PeerState s; s.name = "PC"; s.os = "windows"; s.kind = "laptop"; s.app = "2.0.0"; s.streams = {{0, "System audio", "system"}}; s.outputs = {{"{0.0.0.00000000}.{ab}", "Speakers (A\\B)", "speaker"}}; s.playing = {{1, "default", 4.5}}; s.muted = {2}; s.asks = {{1, "x", 1766700000.25}};
     const auto j = Json::parse(s.json().dump()); CHECK(j && PeerState::read(*j) == s, 0); return {};
 }
 TEST(each_wish_counts_once_and_only_for_its_stream) {
     Settings s; CHECK(s.answer("a", {0, "x", 10}), 0); CHECK(!s.answer("a", {0, "x", 10}), 0); // the same text comes again with every other change
-    CHECK(s.answer("a", {1, "x", 11}) && !s.answer("a", {0, "x", 10}) && s.answer("b", {0, "x", 5}) && s.answer("a", {0, "y", 12}), 0); CHECK(!s.answer("a", {2, "x", 0}) && !s.answer("a", {2, "x", unixTime() + 100000}), 0);
+    CHECK(s.answer("a", {1, "x", 11}) && !s.answer("a", {0, "x", 10}) && s.answer("b", {0, "x", 5}) && s.answer("a", {0, "y", 12}), 0); CHECK(!s.answer("a", {2, "x", 0}) && !s.answer("a", {2, "x", unixTime() + 100000}) && !s.answered.count("a:2"), 0);
     Peer p; p.key[0] = 1; Settings old, app; app.peers = {p}; old.answer(p.id(), {0, "x", 7}); old.answer("gone", {0, "x", 7}); app.keepAnswers(old); CHECK(!app.answer(p.id(), {0, "x", 7}) && app.answered.size() == 1, app.answered.size()); return {};
 }
 TEST(what_a_peer_says_is_cleaned) {
     PeerState s; s.name = "a\nb\xC2\x85" + std::string(60, 'x') + "\xC3\xBC"; s.streams = {{0, "A\tB", "app"}, {0, "again", "app"}, {-1, "", ""}, {ENA_MAX_STREAMS, "", ""}}; s.playing = {{1, "default", 1e9}, {2, "default", -5}}; s.muted = {3, 3, 99}; s.asks = {{1, "x", 1}, {1, "y", 2}};
     for (int i = 0; i < 40; ++i) s.outputs.push_back({std::to_string(i), "o", "speaker"});
     const auto c = s.cleaned(); CHECK(c.name == "ab" + std::string(60, 'x'), c.name.size()); CHECK(c.streams.size() == 1 && c.streams[0].name == "AB" && c.outputs.size() == 32, c.streams.size());
-    CHECK(c.playing[0].ms == 10000 && c.playing[1].ms == 0 && c.muted == std::vector{3} && c.asks.size() == 1 && c.asks[0].output == "x", 0); return {};
+    CHECK(c.playing[0].ms == 10000 && c.playing[1].ms == 0 && c.muted == std::vector{3} && c.asks.size() == 1 && c.asks[0].output == "x", 0);
+    PeerState l; l.streams = {{0, "A", "a\np" + std::string(100, 'p')}}; const std::string endless(300, 'x'); l.outputs = {{endless, "o", "s"}, {"real", "o", "s\n"}}; l.playing = {{1, endless, 1}}; l.asks = {{1, endless, 1}}; const auto d = l.cleaned();
+    CHECK(d.streams[0].kind.size() == 63 && d.outputs.size() == 1 && d.outputs[0].kind == "s" && d.playing.empty() && d.asks.empty(), d.outputs.size()); return {};
 }
 TEST(pairing_again_moves_the_routes) {
     Settings s; Peer a; a.computer = "00000000000000b2"; a.key[0] = 1; s.add(a); SendRoute r; r.targets = {a.id()}; s.sends = {r}; ReceiveRoute v; v.peer = a.id(); s.receives = {v};
@@ -93,5 +107,5 @@ TEST(a_capture_stays_continuous_over_silence_and_holes) {
     const int hole = packet(start + 120 * ms); CHECK(hole > 900 && hole < 1010, hole);
     for (int64_t now = start + 130 * ms; now < start + 1130 * ms; now += 10 * ms) frames += t.idle(now, 25 * ms);
     packet(start + 1130 * ms); const double wrote = double(frames) / 48, real = 1140; CHECK(std::fabs(wrote - real) < 3, wrote); // frame numbers still match the clock
-    CHECK(t.before(start + 2000 * ms, 480) == -1, 0); return {};
+    CHECK(t.before(start + 2000 * ms, 480) == -1, 0); CHECK(t.before(start, 480) == -1, 0); return {};
 }

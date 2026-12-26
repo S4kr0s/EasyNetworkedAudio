@@ -4,6 +4,7 @@
 #include <cstring>
 #include <memory>
 #include <set>
+#include <aclapi.h>
 #include <sddl.h>
 #include <shlobj.h>
 
@@ -59,8 +60,9 @@ ReceiveRoute Settings::receive(const std::string &peer, int stream) const {
 void Settings::set(const ReceiveRoute &r) { std::erase_if(receives, [&](auto &o) { return o.peer == r.peer && o.stream == r.stream; }); receives.push_back(r); }
 double unixTime() { FILETIME t; GetSystemTimePreciseAsFileTime(&t); return double((uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime) - 116444736000000000ull) / 1e7; }
 bool Settings::answer(const std::string &peer, const PeerState::Ask &a) {
-    double &last = answered[peer + ":" + std::to_string(a.stream)]; if (a.at <= last || a.at > unixTime() + 86400) return false; // a time far ahead would block all later wishes
-    last = a.at; return true;
+    const std::string id = peer + ":" + std::to_string(a.stream); const auto last = answered.find(id);
+    if (a.at <= (last == answered.end() ? 0 : last->second) || a.at > unixTime() + 86400) return false; // a time far ahead would block all later wishes
+    answered[id] = a.at; return true;
 }
 void Settings::keepAnswers(const Settings &before) {
     for (auto &[id, at] : before.answered) if (std::any_of(peers.begin(), peers.end(), [&](auto &p) { return id.rfind(p.id(), 0) == 0; })) { double &mine = answered[id]; mine = std::max(mine, at); }
@@ -121,11 +123,12 @@ PeerState PeerState::cleaned() const {
         return out;
     };
     auto ours = [](auto list, auto key) { std::erase_if(list, [&](auto &x) { return key(x) < 0 || key(x) >= ENA_MAX_STREAMS; }); return list; };
+    auto real = [](auto list, auto key) { std::erase_if(list, [&](auto &x) { return key(x).size() > 255; }); return list; }; auto output = [](auto &x) { return x.output; }; // no device has a longer id
     auto id = [](auto &x) { return x.id; }; auto stream = [](auto &x) { return x.stream; }; auto self = [](int x) { return x; };
     PeerState s; s.name = tidy(name); s.os = tidy(os); s.kind = tidy(kind); s.app = tidy(app);
-    s.streams = once(ours(streams, id), ENA_MAX_STREAMS, id); s.outputs = once(outputs, 32, id); for (auto &x : s.streams) x.name = tidy(x.name); for (auto &x : s.outputs) x.name = tidy(x.name);
-    s.playing = once(ours(playing, stream), ENA_MAX_STREAMS, stream); for (auto &x : s.playing) x.ms = std::clamp(x.ms, 0.0, 10000.0);
-    s.muted = once(ours(muted, self), ENA_MAX_STREAMS, self); s.asks = once(ours(asks, stream), ENA_MAX_STREAMS, stream); return s;
+    s.streams = once(ours(streams, id), ENA_MAX_STREAMS, id); s.outputs = once(real(outputs, id), 32, id); for (auto &x : s.streams) { x.name = tidy(x.name); x.kind = tidy(x.kind); } for (auto &x : s.outputs) { x.name = tidy(x.name); x.kind = tidy(x.kind); }
+    s.playing = once(real(ours(playing, stream), output), ENA_MAX_STREAMS, stream); for (auto &x : s.playing) x.ms = std::clamp(x.ms, 0.0, 10000.0);
+    s.muted = once(ours(muted, self), ENA_MAX_STREAMS, self); s.asks = once(real(ours(asks, stream), output), ENA_MAX_STREAMS, stream); return s;
 }
 Json PeerState::json() const {
     Json st = Json::list(), ou = Json::list(), pl = Json::list(), mu = Json::list(), as = Json::list();
@@ -154,7 +157,12 @@ class OnlyMe {
     }
     ~OnlyMe() { if (attributes.lpSecurityDescriptor) LocalFree(attributes.lpSecurityDescriptor); }
     OnlyMe(const OnlyMe &) = delete;
-    SECURITY_ATTRIBUTES *get() { return attributes.lpSecurityDescriptor ? &attributes : nullptr; }
+    explicit operator bool() const { return attributes.lpSecurityDescriptor != nullptr; }
+    SECURITY_ATTRIBUTES *get() { return &attributes; }
+    void close(const std::wstring &folder) { // one that was there before
+        BOOL has = FALSE, usual = FALSE; ACL *list = nullptr; if (!GetSecurityDescriptorDacl(attributes.lpSecurityDescriptor, &has, &list, &usual) || !has) return;
+        std::wstring name = folder; SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, list, nullptr);
+    }
 
   private:
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
@@ -162,8 +170,8 @@ class OnlyMe {
 } // namespace
 
 std::wstring Settings::directory(const std::string &profile) {
-    wchar_t *local = nullptr; std::wstring base; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &local))) base = local;
-    CoTaskMemFree(local); return base + L"\\EasyNetworkedAudio" + (profile.empty() ? L"" : L"-" + wide(profile));
+    wchar_t *local = nullptr; std::wstring base; const HRESULT r = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &local); if (SUCCEEDED(r)) base = local;
+    CoTaskMemFree(local); if (FAILED(r)) throw Issue{"Your settings could not be read. Restart the app."}; return base + L"\\EasyNetworkedAudio" + (profile.empty() ? L"" : L"-" + wide(profile));
 }
 std::optional<Settings> Settings::load(const std::string &profile) {
     const std::wstring path = directory(profile) + L"\\settings.json";
@@ -173,15 +181,18 @@ std::optional<Settings> Settings::load(const std::string &profile) {
         const DWORD why = GetLastError(); if (why == ERROR_FILE_NOT_FOUND || why == ERROR_PATH_NOT_FOUND) return {};
         if (i == 20) throw failed; Sleep(100);
     }
-    LARGE_INTEGER size{}; GetFileSizeEx(file.get(), &size); std::string text(size_t(std::clamp<int64_t>(size.QuadPart, 0, 4 << 20)), 0); DWORD got = 0;
+    LARGE_INTEGER size{}; if (!GetFileSizeEx(file.get(), &size)) throw failed; std::string text(size_t(std::clamp<int64_t>(size.QuadPart, 0, 4 << 20)), 0); DWORD got = 0;
     if (!ReadFile(file.get(), text.data(), DWORD(text.size()), &got, nullptr)) throw failed;
     text.resize(got); const auto json = Json::parse(text.rfind("\xEF\xBB\xBF", 0) == 0 ? std::string_view(text).substr(3) : text);
     if (json && json->type == Json::Object) return read(*json);
-    CopyFileW(path.c_str(), (path + L".damaged").c_str(), FALSE); return {}; // pairings may still be rescued by hand
+    OnlyMe me; if (!me) return {}; // pairings may still be rescued by hand, but nobody else may read them
+    const File copy(CreateFileW((path + L".damaged").c_str(), GENERIC_WRITE, 0, me.get(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)); if (copy.get() != INVALID_HANDLE_VALUE) WriteFile(copy.get(), text.data(), DWORD(text.size()), &got, nullptr);
+    return {};
 }
 void Settings::save(const std::string &profile) const {
     const Issue failed{"Your settings could not be saved."}; const std::wstring folder = directory(profile), path = folder + L"\\settings.json", temporary = folder + L"\\" + wide(hex(randomID())) + L".tmp"; OnlyMe me;
-    if (!CreateDirectoryW(folder.c_str(), me.get()) && GetLastError() != ERROR_ALREADY_EXISTS) throw failed;
+    if (!me) throw failed; // rather not at all than readable for others
+    if (!CreateDirectoryW(folder.c_str(), me.get())) { if (GetLastError() != ERROR_ALREADY_EXISTS) throw failed; me.close(folder); }
     const std::string text = json().dump(); DWORD wrote = 0; bool good = false;
     {
         const File file(CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, me.get(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));

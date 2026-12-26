@@ -73,8 +73,9 @@ void ena_hub::apply(Settings next) {
 bool ena_hub::keepPairing() {
     ena_pairing p; ena_pair_status(engine, &p); if (p.phase != ENA_PAIR_DONE) return false;
     Peer peer; std::memcpy(peer.key.data(), p.peer.key, 32); peer.computer = hex(p.peer.id); peer.name = p.name; peer.address = p.peer.address; ena_pair_cancel(engine); auto stored = std::make_shared<std::promise<void>>(); auto done = stored->get_future();
-    post([this, peer, stored] { Settings next = settings; next.add(peer); keep(next, true); applyPeers(); stored->set_value(); });
-    done.wait_for(std::chrono::seconds(10)); return true; // whoever reads the settings next finds the new computer in them
+    auto store = [this, peer, stored] { Settings next = settings; next.add(peer); keep(next, true); applyPeers(); stored->set_value(); };
+    if (std::this_thread::get_id() == thread.get_id()) store(); else post(store);
+    return done.wait_for(std::chrono::seconds(10)) == std::future_status::ready; // whoever reads the settings next finds the new computer in them
 }
 void ena_hub::ask(const std::string &peer, int stream, const std::string &output) {
     post([=, this] {
