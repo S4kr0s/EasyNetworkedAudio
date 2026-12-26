@@ -22,6 +22,7 @@ struct PlayoutPolicy {
 class Playout {
   public:
     static constexpr int kTaps = 48, kHalf = kTaps / 2, kPhases = 256;
+    static constexpr unsigned kBlock = 4096; // the most frames one read() may ask for
 
     Playout(double sourceRate, double deviceRate, PlayoutPolicy policy);
 
@@ -43,14 +44,15 @@ class Playout {
     static std::shared_ptr<const Table> filter(double cutoff);
     void produce(float *out, unsigned frames);
     void render(double from, double increment, float *out, unsigned frames);
+    bool take(uint64_t frame, uint64_t &bits) const;
     void fetch(int64_t first, int count);
     void steer(double patience, unsigned frames, double room);
     double match(double at, double least, double most, double &likeness);
-    void stretch(double missing, unsigned frames);
+    void stretch(double missing, unsigned frames, double available);
 
     // Shared: one writer (network), one reader (audio). `stamp` is frame + 1 once `bits` holds that frame.
     struct Slot { std::atomic<uint64_t> bits{0}, stamp{0}; };
-    std::vector<Slot> ring; const unsigned mask, half; // a power of two that holds the longest wait twice, and half of it
+    std::vector<Slot> ring; const unsigned mask, half; // a power of two that holds the longest wait and the largest block twice, and half of it
     std::atomic<uint64_t> begin{UINT64_MAX}, end{0};
     std::atomic<double> captureZero{0}, arrivalZero{0}, lateness{0}, recent{0};
     static constexpr int kSpans = 8; struct Span { double worst = -1e9, best = 1e9; }; Span spans[kSpans]; int span = 0, resumed = -1; int64_t spanStart = 0, lastArrival = 0; // network thread only
@@ -62,7 +64,7 @@ class Playout {
     std::vector<float> scratch, spare, wave;
     double position = 0, margin, correction = 0, integral = 0;
     double windowLow = 0, windowTime = 0, starvedTime = 0, settled = 0, latency = 0;
-    double lastTarget = 0, chosen = 0;   // see steer()
+    double lastTarget = 0, chosen = 0, slowed = 0; // see steer()
     double promised = 0;                 // how late a packet could be before the last dropout
     double fadePosition = 0;             // where the outgoing copy of a splice reads
     double stalledEnd = -1;              // the stream stopped here; wait for it to move on

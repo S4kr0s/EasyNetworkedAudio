@@ -101,7 +101,7 @@ class Json {
                 case 'n': out += '\n'; break; case 't': out += '\t'; break; case 'r': out += '\r'; break; case 'b': out += '\b'; break; case 'f': out += '\f'; break;
                 case 'u': {
                     uint32_t v = 0, low = 0; if (!hex4(v)) return false;
-                    if (v >= 0xD800 && v < 0xDC00 && word("\\u")) { if (!hex4(low)) return false; v = low >= 0xDC00 && low < 0xE000 ? 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00) : 0xFFFD; }
+                    if (const size_t next = at; v >= 0xD800 && v < 0xDC00 && word("\\u")) { if (!hex4(low)) return false; if (low >= 0xDC00 && low < 0xE000) v = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00); else { v = 0xFFFD; at = next; } } // half a letter: what follows counts for itself
                     else if (v >= 0xD800 && v < 0xE000) v = 0xFFFD;
                     utf8(out, v); break;
                 }

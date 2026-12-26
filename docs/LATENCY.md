@@ -53,6 +53,17 @@ every 5 ms of what arrived for anything that is not that tone.
   50 dB below the tone; we don't count it as damage.
 - If nothing arrives for longer than about 45 ms, there is silence until the sound comes back.
 
+## Checked again for 2.0.2
+
+2.0.2 changed the player, so both versions ran in turns on one Mac mini, from one silent virtual device to another (load
+average 50 to 200, about 100 clicks per run, two runs each). There were no gaps.
+
+| Setting | 2.0.0 | 2.0.2 |
+| --- | --- | --- |
+| Fastest | 4.3, 4.1 ms | 4.6, 3.4 ms |
+| Balanced | 7.5, 7.8 ms | 6.6, 7.9 ms |
+| Steady | 30.3, 30.6 ms | 30.3, 30.3 ms |
+
 ## Where the time went
 
 - **Short blocks.** Version 1 left the block size to macOS, usually 512 frames (10.7 ms) on each side, and the

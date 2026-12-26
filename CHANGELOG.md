@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.2
+
+- **No more clicks in stereo music when a packet is late.** The place to repeat is now searched for left and right separately. Before, a sound that is stronger on one side and reversed on the other could click.
+- **Playback speed stays right after a network hiccup.** *Balanced* and *Steady* took a hiccup for a difference between the two clocks and then played up to 0.008 % too fast or too slow for a while.
+- Outputs with very large blocks no longer need needless repairs, mostly on Windows with *Steady*. Unusual pairs such as 192 kHz to 8 kHz play without gaps.
+- Windows: the settings, which hold the pairing keys, are closed to other users even when their folder was already there. An app that ran as administrator leaves the list when it ends.
+
 ## 2.0.1
 
 - The glow behind the picture at the top is smooth now. On an OLED it showed stripes.

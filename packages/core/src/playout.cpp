@@ -25,7 +25,8 @@ constexpr double kGather = 0.03;                     // seconds of packets to lo
 constexpr double kWindow = 0.25;                     // seconds between corrections
 constexpr double kProportional = 0.15, kIntegral = 0.01, kMaxCorrection = 800e-6, kMaxDrift = 400e-6, kSettle = 12;
 
-unsigned ringSize(double rate, const PlayoutPolicy &p) { return std::bit_ceil(std::max(1u << 15, unsigned(2 * (2 * p.ceiling + 0.03) * rate))); }
+// Twice the longest wait and the largest device block.
+unsigned ringSize(double rate, double step, const PlayoutPolicy &p) { return std::bit_ceil(std::max(1u << 15, unsigned(2 * ((2 * p.ceiling + 0.03) * rate + Playout::kBlock * step)))); }
 double besselI0(double x) {
     double sum = 1, term = 1;
     for (int k = 1; k < 40 && term > 1e-16 * sum; ++k) { term *= 0.25 * x * x / (double(k) * k); sum += term; }
@@ -55,8 +56,8 @@ std::shared_ptr<const Playout::Table> Playout::filter(double cutoff) {
 }
 
 Playout::Playout(double source, double device, PlayoutPolicy p)
-    : sourceRate(source), deviceRate(device), ring(ringSize(source, p)), mask(unsigned(ring.size()) - 1), half(unsigned(ring.size()) / 2), policy(p), step(source / device), table(filter(source > device ? 0.95 * device / source : 1.0)), margin(p.floor) {
-    scratch.resize(size_t((kChunk * step * 1.01 + kTaps + 4)) * 2); spare.resize(kChunk * 2); wave.resize(size_t((2 * kLook + kReach) * source) + 64);
+    : sourceRate(source), deviceRate(device), ring(ringSize(source, source / device, p)), mask(unsigned(ring.size()) - 1), half(unsigned(ring.size()) / 2), policy(p), step(source / device), table(filter(source > device ? 0.95 * device / source : 1.0)), margin(p.floor) {
+    scratch.resize(size_t((kChunk * step * 1.01 + kTaps + 4)) * 2); spare.resize(kChunk * 2); wave.resize(2 * (size_t((2 * kLook + kReach) * source) + 64));
     marginMs = margin * 1000;
 }
 
@@ -92,19 +93,19 @@ void Playout::write(uint64_t first, const float *stereo, unsigned frames, int64_
     lateness.store(base + std::max(0.0, extra[policy.forgive]), std::memory_order_release);
 }
 
+// One frame, unless it is lost or the network thread replaces it at this moment.
+bool Playout::take(uint64_t frame, uint64_t &bits) const {
+    const Slot &slot = ring[frame & mask]; if (slot.stamp.load(std::memory_order_acquire) != frame + 1) return false;
+    bits = slot.bits.load(std::memory_order_relaxed); std::atomic_thread_fence(std::memory_order_acquire); return slot.stamp.load(std::memory_order_relaxed) == frame + 1;
+}
+
 // Copies source frames into `scratch`. Lost frames become a straight line between their neighbours: no click.
 void Playout::fetch(int64_t first, int count) {
     float *x = scratch.data(); int hole = -1; bool lost = false; const int64_t start = int64_t(begin.load(std::memory_order_acquire));
     float before[2] = {0, 0};
     for (int i = 0; i < count; ++i) {
         const int64_t frame = first + i; bool valid = false;
-        if (frame >= 0) {
-            Slot &slot = ring[uint64_t(frame) & mask]; const uint64_t want = uint64_t(frame) + 1;
-            if (slot.stamp.load(std::memory_order_acquire) == want) {
-                const uint64_t bits = slot.bits.load(std::memory_order_relaxed); std::atomic_thread_fence(std::memory_order_acquire);
-                if (slot.stamp.load(std::memory_order_relaxed) == want) { std::memcpy(x + 2 * i, &bits, 8); valid = true; }
-            }
-        }
+        if (uint64_t bits; frame >= 0 && take(uint64_t(frame), bits)) { std::memcpy(x + 2 * i, &bits, 8); valid = true; }
         if (valid) {
             if (hole >= 0) {
                 const float n = float(i - hole + 1);
@@ -133,32 +134,34 @@ void Playout::render(double from, double increment, float *out, unsigned frames)
 
 // Finds the jump from `at`, between `least` and `most` frames, after which the wave goes on as before: the sound just before both places is the most alike. Of equal ones the last, which keeps the delay short.
 double Playout::match(double at, double least, double most, double &likeness) {
-    const int stride = std::max(1, int(std::lround(sourceRate / 48000))), look = int(kLook * sourceRate) / stride, places = int(std::min(most - least, kReach * sourceRate)) / stride + 1;
+    const int stride = std::max(1, int(std::lround(sourceRate / 48000))), look = int(kLook * sourceRate) / stride & ~7, places = int(std::min(most - least, kReach * sourceRate)) / stride + 1;
     const int64_t here = int64_t(std::floor(at)), from = here + int64_t(std::ceil(least));
-    auto load = [&](float *out, int64_t first, int count) {
+    // Left and right one after the other, compared each with itself: a sum of both would be blind for what cancels out in it.
+    auto load = [&](float *l, float *r, int64_t first, int count) {
         for (int i = 0; i < count; ++i) {
-            const int64_t frame = first + int64_t(i) * stride; out[i] = 0; if (frame < 0) continue;
-            const Slot &slot = ring[uint64_t(frame) & mask]; const uint64_t bits = slot.bits.load(std::memory_order_relaxed); float both[2]; std::memcpy(both, &bits, 8);
-            if (slot.stamp.load(std::memory_order_acquire) == uint64_t(frame) + 1) out[i] = both[0] + 0.5f * both[1]; // not evenly: channels that are each other's reverse would cancel out
+            float both[2] = {0, 0}; const int64_t frame = first + int64_t(i) * stride; if (uint64_t bits; frame >= 0 && take(uint64_t(frame), bits)) std::memcpy(both, &bits, 8);
+            l[i] = both[0]; r[i] = both[1];
         }
     };
-    float *a = wave.data(), *b = a + look; load(a, here - int64_t(look) * stride, look); load(b, from - int64_t(look) * stride, look + places);
+    float *a[2] = {wave.data(), wave.data() + look}, *b[2] = {a[1] + look, a[1] + 2 * look + places}; load(a[0], a[1], here - int64_t(look) * stride, look); load(b[0], b[1], from - int64_t(look) * stride, look + places);
     const double quiet = 1e-9 * look; double mine = quiet, theirs = quiet, best = -2, top = -2, score[3] = {-2, -2, -2}, before = -2, offset = 0; int place = 0;
-    for (int i = 0; i < look; ++i) { mine += double(a[i]) * a[i]; theirs += double(b[i]) * b[i]; }
+    for (int c = 0; c < 2; ++c) for (int i = 0; i < look; ++i) { mine += double(a[c][i]) * a[c][i]; theirs += double(b[c][i]) * b[c][i]; }
     for (int k = 0; k < places; ++k) {
-        float sum[8] = {}; for (int i = 0; i + 8 <= look; i += 8) for (int j = 0; j < 8; ++j) sum[j] += a[i + j] * b[k + i + j];
+        float sum[8] = {}; for (int c = 0; c < 2; ++c) for (int i = 0; i < look; i += 8) for (int j = 0; j < 8; ++j) sum[j] += a[c][i + j] * b[c][k + i + j];
         double dot = quiet; for (float v : sum) dot += v;
         const double alike = 2 * dot / (mine + std::max(theirs, quiet)); // the level counts too, or any piece of a slow wave would do
         if (const double worth = alike + 0.03 * k / places; worth > top) { top = worth; best = alike; place = k; score[0] = before; score[1] = alike; score[2] = -2; } else if (k == place + 1) score[2] = alike;
-        before = alike; theirs += double(b[k + look]) * b[k + look] - double(b[k]) * b[k];
+        before = alike; for (const float *x : b) theirs += double(x[k + look]) * x[k + look] - double(x[k]) * x[k];
     }
     if (score[0] > -2 && score[2] > -2) if (const double bend = score[0] - 2 * score[1] + score[2]; bend < 0) offset = std::clamp(0.5 * (score[0] - score[2]) / bend, -0.5, 0.5);
     likeness = best; return std::clamp(double(from - here) + (place + offset) * stride, least, std::max(least, most));
 }
 
 // Nothing new has arrived in time: play the last wave once more instead of falling silent. steer() catches up later.
-void Playout::stretch(double missing, unsigned frames) {
-    double alike; const double least = missing + std::min(frames * step, 0.003 * sourceRate), increment = step * (1 + correction), back = -match(position, -least - kReach * sourceRate, -least, alike);
+void Playout::stretch(double missing, unsigned frames, double available) {
+    double alike; const double least = missing + std::min(frames * step, 0.003 * sourceRate), increment = step * (1 + correction), first = double(begin.load(std::memory_order_acquire)) + kHalf + kLook * sourceRate;
+    if (position > available || position - least < first) return; // a skip went past everything, or too little has come so far
+    const double back = -match(position, std::max(-least - kReach * sourceRate, first - position), -least, alike);
     position -= back; stretched += back / sourceRate; repaired.fetch_add(uint64_t(back), std::memory_order_relaxed);
     float sound[2]; render(position - increment, increment, sound, 1); for (int c = 0; c < 2; ++c) step0[c] = last[c] - sound[c];
     stepLeft = kRamp; fadeLeft = 0; windowLow = 1e18; windowTime = 0; jumped = true;
@@ -176,12 +179,14 @@ void Playout::steer(double patience, unsigned frames, double room) {
     double jump = 0, alike = 0;
     if (error > std::max(0.0015, margin) && !fadeLeft && error * sourceRate <= room) jump = match(position, std::max(tries < kTries ? 0.0005 : 0.8 * error, error - kReach) * sourceRate, error * sourceRate, alike);
     if (jump <= 0) tries = 0;
-    if (alike > kAlike || (jump > 0 && (error > 1.5 * kReach || tries++ == kTries))) { tries = 0; fadePosition = position; fadeLeft = kSplice; position += jump; jumped = true; }
+    if (alike > kAlike || (jump > 0 && (error > 1.5 * kReach || tries++ == kTries))) { tries = 0; fadePosition = position; fadeLeft = kSplice; position += jump; jumped = true; correction = integral; slowed = 0; }
     else { // a small rest goes away by playing a little faster
         const double gain = settled < kSettle ? 4 : 1, drift = error + chosen; settled += windowTime; // learn the other clock quickly, then hold it gently
         if (std::fabs(drift) < 0.001 || drift * integral < 0) integral = std::clamp(integral + std::clamp(drift, -0.0005, 0.0005) * kIntegral * gain * gain * windowTime, -kMaxDrift, kMaxDrift);
         correction = std::clamp(error * kProportional * gain + integral, -kMaxCorrection, kMaxCorrection);
-        chosen -= std::clamp(chosen * kProportional * gain, integral - kMaxCorrection, integral + kMaxCorrection) * windowTime; // no faster than the speed really allows
+        double worked = std::clamp(chosen * kProportional * gain, integral - kMaxCorrection, integral + kMaxCorrection) * windowTime; // no faster than the speed really allows
+        if (worked > 0) std::swap(worked, slowed); else slowed = 0; // playing slower, the lowest patience is the one at the start of a window: it shows only what the window before has done
+        chosen -= worked;
     }
     marginMs.store(margin * 1000, std::memory_order_relaxed); driftPpm.store(integral * 1e6, std::memory_order_relaxed);
     windowLow = 1e18; windowTime = 0;
@@ -231,7 +236,7 @@ void Playout::read(float *stereo, unsigned frames, int64_t asked, int64_t heard)
         playing.store(true, std::memory_order_relaxed);
     }
     double missing = position + needed - available; unsigned good = frames; stretched = std::max(0.0, stretched - 0.1 * length);
-    if (missing > 0 && !starved) { if (!dried) { dried = true; promised = late + margin; dryEnd = available; } if (stretched < kStretch) { stretch(missing, frames); missing = position + needed - available; } }
+    if (missing > 0 && !starved) { if (!dried) { dried = true; promised = late + margin; dryEnd = available; } if (stretched < kStretch) { stretch(missing, frames, available); missing = position + needed - available; } }
     if (starved && (missing > 0 || patience() < late + 0.5 * margin)) good = 0;
     else if (missing > 0) good = unsigned(std::clamp(std::floor((available - kHalf - 2 - position) / increment), 0.0, double(frames)));
     else {

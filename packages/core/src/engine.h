@@ -31,7 +31,7 @@ struct ena_sink {
     ena_engine *engine; const uint64_t peer; const int stream; const double rate; const ena_mode mode;
     std::atomic<ena::Playout *> playout{nullptr}, reading{nullptr};
     std::atomic<float> gain{1}, left{0}, right{0}; float smooth = 1;
-    std::vector<float> scratch = std::vector<float>(2 * 512);
+    std::vector<float> scratch = std::vector<float>(2 * ena::Playout::kBlock);
     // Guarded by the engine's lock.
     uint16_t epoch = 0;
     std::vector<ena::Playout *> retired; // replaced, but the audio thread may still be in it: see `reading`
