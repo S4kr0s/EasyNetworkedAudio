@@ -1,10 +1,12 @@
 using System.Numerics;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.UI;
 using static EasyNetworkedAudio.Texts;
 
@@ -97,5 +99,26 @@ public sealed partial class Stage : Grid {
             for (var i = 0; i <= steps; i++) { var t = i / (float)steps; var (point, normal) = c.At(t); var q = point + normal * (loud[i] * s.Size * MathF.Sin(2 * MathF.PI * (t * c.Length / s.Wave - turn))); if (i == 0) b.BeginFigure(q); else b.AddLine(q); }
             b.EndFigure(CanvasFigureLoop.Open); using var g = CanvasGeometry.CreatePath(b); to.DrawGeometry(g, Faint(tint, s.Alpha), s.Width, round);
         }
+    }
+}
+
+/// A breath of colour from both sides. At a tenth of full strength a gradient has only about 25 steps, which a good screen shows as stripes. So every pixel gets its own point for rounding up or down, and the eye sees the values in between.
+public sealed partial class Haze : Grid {
+    private const double Strength = 0.1, Reach = 0.48; private readonly ImageBrush brush = new() { Stretch = Stretch.Fill }; private Color left, right; private XamlRoot? root; private (int, int, Color, Color) drawn;
+    public Haze() {
+        CornerRadius = new(8); IsHitTestVisible = false; Background = brush; SizeChanged += (_, _) => Draw();
+        Loaded += (_, _) => { root = XamlRoot; root.Changed += Rescaled; Draw(); }; Unloaded += (_, _) => { if (root != null) root.Changed -= Rescaled; root = null; };
+    }
+    private void Rescaled(XamlRoot r, XamlRootChangedEventArgs e) => Draw();
+    public void Set(Color from, Color to) { left = from; right = to; Draw(); }
+    private void Draw() {
+        var scale = XamlRoot?.RasterizationScale ?? 1; int w = (int)Math.Round(ActualWidth * scale), h = (int)Math.Round(ActualHeight * scale); if (w < 2 || h < 2 || drawn == (w, h, left, right)) return; drawn = (w, h, left, right);
+        var line = new float[w * 4]; for (var x = 0; x < w; x++) {
+            var at = (double)x / (w - 1); var c = at < 0.5 ? left : right; var a = Math.Max(0, 1 - Math.Min(at, 1 - at) / Reach) * Strength;
+            line[x * 4] = (float)(c.B * a); line[x * 4 + 1] = (float)(c.G * a); line[x * 4 + 2] = (float)(c.R * a); line[x * 4 + 3] = (float)(255 * a);
+        }
+        // One point for all four channels keeps the colour within its alpha, as premultiplied pixels must be.
+        var pixels = new byte[w * h * 4]; for (int y = 0, i = 0; y < h; y++) for (var x = 0; x < w; x++) { var n = 0.06711056 * x + 0.00583715 * y; n = 52.9829189 * (n - Math.Floor(n)); var point = (float)(n - Math.Floor(n)); for (var k = 0; k < 4; k++, i++) pixels[i] = (byte)(line[x * 4 + k] + point); }
+        var bitmap = new WriteableBitmap(w, h); using (var to = bitmap.PixelBuffer.AsStream()) to.Write(pixels); bitmap.Invalidate(); brush.ImageSource = bitmap;
     }
 }
