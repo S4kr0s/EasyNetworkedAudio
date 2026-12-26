@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in EasyNetworkedAudio doesn't work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: EasyNetworkedAudio version
+      description: It is in Settings. Every computer needs the same one.
+    validations:
+      required: true
+  - type: textarea
+    id: computers
+    attributes:
+      label: Your computers
+      description: For each one the system and the model.
+      placeholder: "macOS 26.1, MacBook Air M2\nWindows 11 24H2, desktop PC"
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: How are they connected?
+      options: [Cable, Wi-Fi, One by cable and one by Wi-Fi, Something else]
+    validations:
+      required: true
+  - type: textarea
+    id: sound
+    attributes:
+      label: Sound and devices
+      description: What you send, where it plays, which setting for the delay (Fastest, Balanced, Steady) and the delay the window shows.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: In Settings, choose Copy Diagnostics. It holds system and delay details, but no names, addresses or keys.
