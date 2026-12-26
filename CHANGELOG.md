@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.1
+
+- The glow behind the picture at the top is smooth now. On an OLED it showed stripes.
+
 ## 2.0.0
 
 First public release. Version 2 does not connect to version 1: update every computer.
