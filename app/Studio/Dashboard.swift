@@ -5,11 +5,16 @@ import SwiftUI
 struct Dashboard: View {
     @ObservedObject var studio: Studio; let window: WindowState, openSettings: () -> Void
     @State var adding = false
+    /// The card with a breath of colour from both sides. Mixed here and not laid over it, because a second rounding shows as soft stripes. The steps in between round off the bend in the middle.
+    private var glow: [Color] {
+        (-8...8).map { let at = Double($0) / 8, much = ((at * at + 0.0625).squareRoot() - 0.25) / (1.0625.squareRoot() - 0.25); return T.surfaceCard.mix(with: at < 0 ? sendTint : receiveTint, by: 0.07 * much, in: .device) }
+    }
+
     var body: some View {
         VStack(spacing: 14) {
             header
             Stage(studio: studio, moving: window.visible) { adding = true }.padding(.vertical, 16).padding(.horizontal, 18).background {
-                RoundedRectangle(cornerRadius: T.radiusCard).fill(T.surfaceCard).overlay(RoundedRectangle(cornerRadius: T.radiusCard).fill(LinearGradient(colors: [sendTint.opacity(0.07), .clear, receiveTint.opacity(0.07)], startPoint: .leading, endPoint: .trailing))).overlay(RoundedRectangle(cornerRadius: T.radiusCard).strokeBorder(T.hairline, lineWidth: 0.5))
+                RoundedRectangle(cornerRadius: T.radiusCard).fill(LinearGradient(colors: glow, startPoint: .leading, endPoint: .trailing)).overlay(RoundedRectangle(cornerRadius: T.radiusCard).strokeBorder(T.hairline, lineWidth: 0.5))
             }
             if !studio.settings.peers.isEmpty { HStack(alignment: .top, spacing: 14) { sending; receiving }.fixedSize(horizontal: false, vertical: true) }
             if !studio.settings.peers.isEmpty { footer }

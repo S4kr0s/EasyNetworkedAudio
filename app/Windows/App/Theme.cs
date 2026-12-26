@@ -15,14 +15,14 @@ namespace EasyNetworkedAudio;
 public static class T {
     public static readonly SolidColorBrush Window = new(), Card = new(), Well = new(), Tile = new(), Hover = new(), Hairline = new(), HairlineStrong = new(), Groove = new(), Ink = new(), Secondary = new(), Disabled = new(), Accent = new(), Live = new(), Warn = new(), Danger = new(), Send = new(), Receive = new(), SendTint = new(), ReceiveTint = new(), OnTint = new(), Clear = new(Colors.Transparent);
     public static event Action Changed = () => { };
-    public static bool Contrast { get; private set; }
+    public static bool Contrast { get; private set; } public static bool Dark { get; private set; }
     public static readonly bool Mica = Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported();
     private static readonly UISettings system = new(); private static readonly AccessibilitySettings access = new();
     /// Whether Windows shows movement at all (Settings, Accessibility, Visual effects).
     public static bool Moves => system.AnimationsEnabled;
 
     public static void Use(ElementTheme look) {
-        var dark = look != ElementTheme.Light; Contrast = access.HighContrast;
+        var dark = Dark = look != ElementTheme.Light; Contrast = access.HighContrast;
         void Set(SolidColorBrush b, uint d, uint l, UIElementType? plain = null) { var v = dark ? d : l; b.Color = Contrast && plain is { } p ? system.UIElementColor(p) : Color.FromArgb((byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v); }
         Set(Window, 0xFF1C1C1F, 0xFFF4F4F6, UIElementType.Window); Set(Card, 0x0DFFFFFF, 0xB8FFFFFF, UIElementType.Window); Set(Well, 0x0FFFFFFF, 0xA0FFFFFF, UIElementType.Window); Set(Tile, 0x0FFFFFFF, 0x0A000000, UIElementType.ButtonFace); Set(Hover, 0x1CFFFFFF, 0x14000000, UIElementType.Highlight);
         Set(Hairline, 0x14FFFFFF, 0x12000000, UIElementType.WindowText); Set(HairlineStrong, 0x2EFFFFFF, 0x2A000000, UIElementType.WindowText); Set(Groove, 0x66000000, 0x1F000000, UIElementType.GrayText);

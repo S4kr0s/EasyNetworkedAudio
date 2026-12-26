@@ -69,7 +69,7 @@ public sealed class Dashboard {
         this.studio = studio; stage = new(studio, false, add); mode = new(studio) { Width = 264 };
         pause = Ui.Tool(Glyph.Pause, Tr("Pause all sound"), () => studio.Edit(s => s.Paused = !s.Paused)); var tools = Ui.Row(2, null, chip, pause, Ui.Tool(Glyph.Plus, Tr("Add a computer"), add), Ui.Tool("\uE713", Tr("Settings"), settings)); chip.Margin = new(0, 0, 8, 0); Tools = Ui.Column(0, tools); Tools.VerticalAlignment = VerticalAlignment.Center; Tools.Margin = new(0, 0, 6, 0);
         var picture = Ui.Box(stage, 20); picture.Padding = new(20, 18, 14, 18); var glow = new Haze();
-        void Glow() { glow.Set(T.Send.Color, T.Receive.Color); glow.Show(!T.Contrast); } T.Changed += Glow; Glow();
+        void Glow() { glow.Set(T.Send.Color, T.Receive.Color, T.Dark); glow.Show(!T.Contrast); } T.Changed += Glow; Glow();
 
         source = Ui.Quiet(Ui.Row(6, null, Ui.Symbol(Glyph.Plus, 11, T.Accent), Ui.Text(Tr("Add source"), Ui.Label, T.Accent, true)), () => { var m = new MenuFlyout { ShouldConstrainToRootBounds = false }; Choice.Sources(m, studio, null, studio.AddSource); m.ShowAt(source); }, "Bare").Named(Tr("Add source"), false);
         var sending = new StackPanel { Spacing = 14 }; sends = new(sending, r => r.Id.ToString(), k => { var row = sendRows[k] = new(studio, int.Parse(k), false); return (row.View, _ => row.Update()); }, true); var receiving = new StackPanel { Spacing = 14 }; receives = new(receiving, r => r.Id, k => { var row = receiveRows[k] = new(studio, k, false); return (row.View, row.Update); }, true);
