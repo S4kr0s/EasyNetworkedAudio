@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -123,6 +125,26 @@ TEST(a_large_device_block_is_taken_in_one_piece) {
     uint8_t key[32]; ena_random(key, 32); Engine a(1, "A", freePort()), b(2, "B", freePort()); a.add(known(key, "B", 2, b.port)); b.add(known(key, "A", 1, 0)); const uint64_t h = ena_peer_handle(key); CHECK(until(4000, [&] { return a.online(h) && b.online(h); }), 0);
     auto *source = ena_source_create(a.e, 0, 48000); ena_source_targets(source, &h, 1); auto *sink = ena_sink_create(b.e, h, 0, 48000, ENA_STEADY);
     const Heard r = play(source, {sink}, 3000, 2048); ena_source_destroy(source); ena_sink_destroy(sink); CHECK(r.peak > 0.2, r.peak); CHECK(r.gaps == 0, r.gaps); CHECK(r.repaired == 0, r.repaired); return {};
+}
+// A way between two engines with a delay of its own. `late` adds some, `cut` loses everything.
+struct Way {
+    ena::Socket socket; ena::Address a, b; std::atomic<int64_t> delay, late{0}; std::atomic<bool> cut{false}, stop{false}; std::atomic<int> audio{0};
+    struct Item { int64_t due; ena::Address to; std::vector<uint8_t> data; }; std::mutex lock; std::deque<Item> items; std::thread in, out; uint16_t port;
+    Way(uint16_t from, uint16_t to, double ms) : a(ena::resolve("127.0.0.1", from)), b(ena::resolve("127.0.0.1", to)), delay(int64_t(ms * 1e6)), port(freePort()) {
+        socket.open(port);
+        in = ena::realtimeThread("test.way.in", [this] { std::vector<uint8_t> d(2048); while (!stop) { ena::Address who; const int n = socket.receive(who, d.data(), d.size()); if (n <= 0 || cut) continue; if (n > 300) ++audio; if (delay + late == 0) { socket.send(who == a ? b : a, d.data(), size_t(n)); continue; } std::lock_guard hold(lock); items.push_back({ena_now() + delay + late, who == a ? b : a, {d.begin(), d.begin() + n}}); } });
+        out = ena::realtimeThread("test.way.out", [this] { while (!stop) { { std::lock_guard hold(lock); while (!items.empty() && items.front().due <= ena_now()) { socket.send(items.front().to, items.front().data.data(), items.front().data.size()); items.pop_front(); } } std::this_thread::sleep_for(std::chrono::microseconds(100)); } });
+    }
+    void show(uint64_t id) { std::vector<uint8_t> p{0xEA, 1, 2, 1}; p.insert(p.end(), reinterpret_cast<uint8_t *>(&id), reinterpret_cast<uint8_t *>(&id) + 8); p.push_back(1); p.push_back('B'); socket.send(a, p.data(), p.size()); } // the beacon of B, coming this way
+    ~Way() { stop = true; in.join(); out.join(); }
+};
+TEST(sound_stays_on_the_cable_when_packets_come_late_for_a_moment) {
+    uint8_t key[32]; ena_random(key, 32); Engine a(1, "A", freePort()), b(2, "B", freePort()); Way cable(a.port, b.port, 0), wifi(a.port, b.port, 3); a.add(known(key, "B", 2, cable.port)); b.add(known(key, "A", 1, 0)); const uint64_t h = ena_peer_handle(key);
+    CHECK(until(4000, [&] { return a.online(h) && b.online(h); }), 0); auto *source = ena_source_create(a.e, 0, 48000); ena_source_targets(source, &h, 1); auto *sink = ena_sink_create(b.e, h, 0, 48000, ENA_FASTEST);
+    std::atomic<bool> stop{false}; std::thread device([&] { while (!stop) play(source, {sink}, 200); }); wifi.show(2); pause(2500);
+    for (int i = 0; i < 6; ++i) { wifi.show(2); cable.late = 25'000'000; pause(700); cable.late = 0; pause(800); }
+    const int strayed = wifi.audio; cable.cut = true; pause(3500); const int fallback = wifi.audio - strayed; cable.cut = false; wifi.show(2); pause(3500); const int before = wifi.audio; pause(1000); const int after = wifi.audio - before; stop = true; device.join();
+    ena_source_destroy(source); ena_sink_destroy(sink); CHECK(strayed == 0, strayed); CHECK(fallback > 500, fallback); CHECK(after == 0, after); return {}; // the Wi-Fi is for when the cable is gone
 }
 TEST(a_restarted_computer_comes_back) {
     uint8_t key[32]; ena_random(key, 32); const uint16_t pa = freePort(), pb = freePort(); Engine a(1, "A", pa); a.add(known(key, "B", 2, pb)); const uint64_t h = ena_peer_handle(key); auto *source = ena_source_create(a.e, 0, 48000); ena_source_targets(source, &h, 1);

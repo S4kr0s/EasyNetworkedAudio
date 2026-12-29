@@ -19,6 +19,7 @@
     <ClCompile Include="$(CoreRoot)tests\engine_test.cpp" />
     <ClCompile Include="$(CoreRoot)tests\playout_test.cpp" />
     <ClCompile Include="tests\native_test.cpp" />
+    <ClCompile Include="tests\echo_test.cpp" />
     <ClCompile Include="src\settings.cpp" />
     <ClCompile Include="$(CoreRoot)src\engine.cpp" />
     <ClCompile Include="$(CoreRoot)src\platform.cpp" />

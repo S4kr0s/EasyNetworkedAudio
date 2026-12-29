@@ -17,3 +17,8 @@ static inline double enaTicksPerFrame(void) {
 static inline int64_t enaFrame(uint64_t origin, double ticksPerFrame, uint64_t now) {
     return now <= origin ? 0 : (int64_t)((now - origin) / ticksPerFrame);
 }
+
+// A CFString containing the real output UID. Writing it leases both devices for two seconds.
+enum { ENAOutputProperty = 0x656e4f31 }; // enO1
+#define ENAOutputUID "de.sakros.ena.output"
+#define ENAReaderUID "de.sakros.ena.reader"

@@ -78,10 +78,9 @@ of the received sound and *CABLE Output* as the microphone in the other app.
 | Balanced | 7 to 11 ms | The default. Most networks |
 | Steady | about 32 ms | Wi-Fi with interruptions |
 
-Those are measured times from the moment one Mac plays a sound to the moment it comes out on the other, both on
-macOS 27. None of the three had a gap in our tests, even on a very busy Mac. macOS 15 holds back captured *system
-audio* for longer: in our virtual machine that added about 50 ms.
-Microphones and interfaces are not affected. Windows needs about 35 ms more to capture system audio.
+Those are measured times from the moment one Mac plays a sound to the moment it comes out on the other. None of the three
+had a gap in our tests, even on a very busy Mac. System audio from Windows and macOS 15 is about as fast, as long as you send
+all of it: a single app takes about 50 ms there. A Windows PC needs about 10 ms more to play what it receives.
 See [docs/LATENCY.md](docs/LATENCY.md).
 
 ## Privacy

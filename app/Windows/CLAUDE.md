@@ -4,8 +4,10 @@
 
 - settings.json and PeerState must stay the same as in `app/Core/Settings.swift` and `Hub.swift`; `Native/tests/native_test.cpp` holds a file as Swift writes it. Change both sides together.
 - Streams run on their own MMCSS threads. No allocation, lock or network call between waking up and handing the buffer back.
-- System audio comes from process loopback that leaves out our own process, so received sound is never sent back. If Windows refuses that (before 10 2004), the default output is captured with everything on it, and the hub refuses to send it while received sound plays there. `ENA_ENDPOINT_LOOPBACK=1` forces that way for tests.
-- What Windows adds and we cannot avoid (measured 2026-12-26): loopback is 33 to 41 ms behind the mixer on every device, and comes in 10 ms blocks unless every captured app uses the low-latency API. `kLoopbackDelay` puts the fixed part into the readout.
+- System audio comes from the loopback of the default output, minus our own playback (`echo.h`), so received sound is never sent back. `Pace` keeps that output in its shortest rhythm; without a fed stream loopback only comes every 10 ms. `Port.direct` says whether this may be used, `Capture::openDirect` whether the output can do it.
+- Otherwise process loopback that leaves out our own process, 33 to 53 ms late on every device (measured 2026-12-26 and 29, no setting changes it). Single apps always use it. `kLoopbackDelay` puts the fixed part into the readout. If Windows refuses it (before 10 2004), the default output is captured with everything on it, and the hub refuses to send it while received sound plays there. `ENA_ENDPOINT_LOOPBACK=1` forces that way for tests.
+- Never trust an output's loopback without `handsOverInTime`: Voicemeeter is 110 ms late, Oculus' virtual headphones add a full-scale spike every 30 ms.
+- `Handover` writes to 10 ms outputs only just before Windows takes the block. `dry` in the status counts blocks that came too late.
 - VB-CABLE holds sound for about 145 ms and its clock hides that. Measure against `--bench-listen mixer`, never against the cable or its loopback.
 
 ## App

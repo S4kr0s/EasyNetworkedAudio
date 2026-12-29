@@ -2,6 +2,7 @@
 // the receiver expects frame numbers that move with time, so the holes are filled with silence.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace ena {
@@ -39,13 +40,14 @@ class Timeline {
 // device's clock and jumps only when the device really skipped.
 class HeardClock {
   public:
-    // `start`: when frame 0 was heard, by one report made at `now`.
-    void report(int64_t now, int64_t start) {
+    // `start`: when frame 0 was heard, by one report made at `now`. True when the device ran dry since the last ones and played nothing for a block.
+    bool report(int64_t now, int64_t start, int64_t block = INT64_MAX) {
         if (now - turned > kWindow) { low[1] = turned ? low[0] : INT64_MAX; low[0] = INT64_MAX; turned = now; if (!began) began = now; }
         low[0] = std::min(low[0], start); const int64_t best = std::min(low[0], low[1]), off = best - zero;
-        if (now - began < 4 * kWindow ? off < 0 || !known : off > kSkip || off < -kSkip) zero = best;
-        else if (now - began >= 4 * kWindow) zero += off / 64;
-        known = true;
+        const bool settled = now - began >= 4 * kWindow, dry = known && off > std::min(kSkip, block / 4 * 3);
+        if (dry || !known || off < (settled ? -kSkip : 0)) zero = best;
+        else if (settled) zero += off / 64;
+        known = true; return dry && settled; // while a stream starts, the device may take its time
     }
     explicit operator bool() const { return known; }
     int64_t of(uint64_t frame, double rate) const { return zero + int64_t(double(frame) * 1e9 / rate); }
@@ -55,5 +57,40 @@ class HeardClock {
     int64_t low[2] = {INT64_MAX, INT64_MAX}, turned = 0, began = 0, zero = 0;
     bool known = false;
 };
+
+// When to hand a block to the device. Windows asks for the next one as soon as it has taken the last, but takes it only one block
+// later (measured: 0.5 to 1 ms before it asks again). What we hand over right away waits all that time for nothing, 7 of 10 ms on
+// Realtek's driver. So we wait, and keep only `spare` in hand, or more on a computer that wakes us late.
+class Handover {
+  public:
+    Handover(int64_t block, int64_t spare) : block(block), least(spare), most(std::max(spare, 2 * block)) {}
+
+    // Windows asked at `now`. Returns when to write; that may be in the past.
+    int64_t asked(int64_t now) {
+        due = due && now > due + block && now < due + 4 * block ? due + block + block / 2000 : now; // it may ask late, never early
+        return plan = due + std::max<int64_t>(block - spare(), 0);
+    }
+    // We really wrote at `now`.
+    void wrote(int64_t now) {
+        if (now - turned > kMemory) { worst[1] = turned ? worst[0] : 0; worst[0] = 0; turned = now; }
+        worst[0] = std::max(worst[0], now - plan); if (now - plan > kRest) heldUp = now;
+    }
+    // A block came too late at about `now`. If we were not held up, this device takes blocks earlier than others.
+    void missed(int64_t now) { if (now - heldUp > 200'000'000) least = std::min(spare() + kStep, most); }
+    int64_t spare() const { return std::clamp(std::max(worst[0], worst[1]) + kRest, least, most); } // from writing to the next request
+    int64_t cushion() const { return std::max<int64_t>(spare() - block, 0); }                       // to keep in the device beyond one block
+
+  private:
+    static constexpr int64_t kRest = 800'000, kStep = 750'000, kMemory = 60'000'000'000;
+    const int64_t block; int64_t least; const int64_t most;
+    int64_t due = 0, plan = 0, turned = 0, heldUp = 0, worst[2] = {0, 0};
+};
+
+// Single samples near full level with nothing like them on either side: no sound, but a mark that a driver put in.
+inline int loneSpikes(const float *x, int frames, int channels) {
+    int found = 0;
+    for (int i = 1; i + 1 < frames; ++i) { const float here = x[i * channels]; if (std::fabs(here) > 0.9f && std::fabs(here - x[(i - 1) * channels]) > 0.7f && std::fabs(here - x[(i + 1) * channels]) > 0.7f) ++found; }
+    return found;
+}
 
 } // namespace ena

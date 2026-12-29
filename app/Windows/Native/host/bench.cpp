@@ -1,6 +1,7 @@
 // Black-box latency measurement, the counterpart of app/Core/Bench.swift with the same logs. It shares no code with the audio path it judges.
 //
 //     --bench-click  <device> <seconds> <log>          plays quiet clicks, logs when each one leaves the device (by the driver's account) and when it was written
+//     --bench-tone   <device> <seconds> <log>          plays the quiet, steady tone that --bench-purity on a Mac listens for
 //     --bench-listen <device> <seconds> <log>          records an input (or what an output plays), logs when each click arrives
 //     --bench-clock-serve <port> <seconds>             answers clock questions from the other machine
 //     --bench-clock-ask <host> <port> <log>            logs other clock minus this clock, from the fastest answers
@@ -55,7 +56,7 @@ Device find(const std::string &wanted, bool outputFirst) {
     return found;
 }
 
-int click(const std::string &id, double seconds, const std::string &log, bool brief) {
+int click(const std::string &id, double seconds, const std::string &log, bool brief, bool tone = false) {
     const Device d = find(id, true); if (!d.device || !d.output) return finish(log, {"error,no output " + id}, false);
     ComPtr<IAudioClient3> client; ComPtr<IAudioRenderClient> render; ComPtr<IAudioClock> clock; WAVEFORMATEX *f = nullptr; UINT32 usual = 0, step = 0, least = 0, most = 0, buffer = 0; UINT64 frequency = 1; const HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HRESULT r = d.device->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, &client); if (SUCCEEDED(r)) r = client->GetMixFormat(&f);
@@ -67,14 +68,17 @@ int click(const std::string &id, double seconds, const std::string &log, bool br
     DWORD task = 0; AvSetMmThreadCharacteristicsW(L"Pro Audio", &task); BYTE *data = nullptr; render->GetBuffer(buffer, &data); render->ReleaseBuffer(buffer, AUDCLNT_BUFFERFLAGS_SILENT); written = buffer; client->Start();
     for (const double end = now() + seconds * 1e9; now() < end;) {
         WaitForSingleObject(ready, 500); UINT64 at = 0, stamp = 0; if (clock->GetPosition(&at, &stamp) == S_OK && at) positions.push_back({double(stamp) * 100, double(stamp) * 100 - double(at) * 1e9 / double(frequency)});
-        UINT32 padding = 0; if (FAILED(client->GetCurrentPadding(&padding))) break; const UINT32 n = buffer - padding; if (!n || FAILED(render->GetBuffer(n, &data))) continue;
+        UINT32 padding = 0; if (FAILED(client->GetCurrentPadding(&padding))) break; if (tone && !padding && written > buffer) clicks.push_back({written, now()}); // ran dry: a gap of this program
+        const UINT32 n = buffer - padding; if (!n || FAILED(render->GetBuffer(n, &data))) continue;
         auto *x = reinterpret_cast<float *>(data);
-        for (UINT32 i = 0; i < n; ++i) { const bool hit = (written + i) % every == every - 1; for (int c = 0; c < channels; ++c) *x++ = hit ? kLevel : 0; if (hit) clicks.push_back({written + i, now()}); }
+        if (tone) for (UINT32 i = 0; i < n; ++i) { const float v = 0.002f * float(std::sin(2 * 3.14159265358979323846 * 997 * double(written + i) / rate)); for (int c = 0; c < channels; ++c) *x++ = v; }
+        else for (UINT32 i = 0; i < n; ++i) { const bool hit = (written + i) % every == every - 1; for (int c = 0; c < channels; ++c) *x++ = hit ? kLevel : 0; if (hit) clicks.push_back({written + i, now()}); }
         render->ReleaseBuffer(n, 0); written += n;
     }
     client->Stop(); REFERENCE_TIME latency = 0; client->GetStreamLatency(&latency);
     // A driver that reports its position in coarse steps can only make a click look later, so the earliest answer nearby is the true one.
     std::vector<std::string> lines = {line("info,rate %.0f buffer %u stream latency %.2f ms", rate, buffer, double(latency) / 1e4)};
+    if (tone) { lines.push_back(line("tone,ran dry %zu times", clicks.size())); return finish(log, lines, true); }
     for (const Click &c : clicks) {
         const double offset = double(c.frame) * 1e9 / rate; double zero = 1e300; for (auto &p : positions) if (std::fabs(p.time - (p.zero + offset)) < 5e8) zero = std::min(zero, p.zero);
         if (zero < 1e300 && !positions.empty() && zero + offset < positions.back().time) lines.push_back(line("click,%.0f,%.0f", zero + offset, c.written));
@@ -152,6 +156,7 @@ int bench(const std::vector<std::string> &a) {
     const auto number = [](const std::string &s) { return std::atof(s.c_str()); }; const auto port = [](const std::string &s) { return uint16_t(std::atoi(s.c_str())); };
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (const auto x = rest("--bench-click", 3); !x.empty()) return click(x[0], number(x[1]), x[2], std::find(a.begin(), a.end(), "--bench-short") != a.end());
+    if (const auto x = rest("--bench-tone", 3); !x.empty()) return click(x[0], number(x[1]), x[2], false, true);
     if (const auto x = rest("--bench-listen", 3); !x.empty()) return listen(x[0], number(x[1]), x[2]);
     if (const auto x = rest("--bench-clock-serve", 2); !x.empty()) return serveClock(port(x[0]), number(x[1]));
     if (const auto x = rest("--bench-clock-ask", 3); !x.empty()) return askClock(x[0], port(x[1]), x[2]);

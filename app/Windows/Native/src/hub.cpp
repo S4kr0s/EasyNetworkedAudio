@@ -138,8 +138,8 @@ void ena_hub::tick() {
         Json in = Json::list(); for (int s : p.incoming) in.add(s);
         peers.add(Json::object().set("id", p.id).set("name", p.name).set("address", p.address).set("online", p.online).set("wireless", p.wireless).set("roundTrip", std::round(p.roundTrip * 100) / 100).set("incoming", in).set("state", p.state.json()));
     }
-    for (auto &s : next.sends) sends.add(Json::object().set("id", s.id).set("running", s.running).set("rate", s.rate).set("error", orNull(s.error)));
-    for (auto &r : next.receives) receives.add(Json::object().set("peer", r.peer).set("stream", r.stream).set("running", r.running).set("rate", r.rate).set("latency", std::round(r.latency * 100) / 100).set("margin", std::round(r.margin * 100) / 100).set("drift", std::round(r.drift * 10) / 10).set("gaps", double(r.gaps)).set("error", orNull(r.error)));
+    for (auto &s : next.sends) sends.add(Json::object().set("id", s.id).set("running", s.running).set("rate", s.rate).set("direct", s.direct).set("error", orNull(s.error)));
+    for (auto &r : next.receives) receives.add(Json::object().set("peer", r.peer).set("stream", r.stream).set("running", r.running).set("rate", r.rate).set("latency", std::round(r.latency * 100) / 100).set("margin", std::round(r.margin * 100) / 100).set("drift", std::round(r.drift * 10) / 10).set("gaps", double(r.gaps)).set("dry", r.dry).set("error", orNull(r.error)));
     publish(statusText, Json::object().set("peers", peers).set("sends", sends).set("receives", receives).set("networkError", orNull(next.networkError)).dump(), ENA_HUB_STATUS);
     lastTick = now();
 }
@@ -151,8 +151,9 @@ void ena_hub::updateSends(Now &next) {
         const bool on = r.on && !settings.paused; SendNow s; s.id = r.id; const std::string name = "send " + std::to_string(r.id); const Port *port = Catalog::find(catalog.inputs, r.source); std::vector<uint64_t> targets;
         for (auto &p : next.peers) if (p.online && std::find(r.targets.begin(), r.targets.end(), p.id) != r.targets.end()) targets.push_back(unhex(p.id));
         // Only on systems that cannot leave out our own playback: two computers would send each other's sound back and forth.
-        const bool feedback = port && port->kind == "system" && systemAudioHearsEverything() && std::any_of(playbacks.begin(), playbacks.end(), [&](auto &p) { return p.second.key.port.device == port->device; });
-        const bool wanted = on && !targets.empty() && port && !feedback; const SendKey key{port ? *port : Port{}, r.left, r.right, settings.mode};
+        const bool shared = port && port->kind == "system" && std::any_of(playbacks.begin(), playbacks.end(), [&](auto &p) { return p.second.key.port.device == port->device; }), feedback = shared && systemAudioHearsEverything();
+        const bool wanted = on && !targets.empty() && port && !feedback; SendKey key{port ? *port : Port{}, r.left, r.right, settings.mode};
+        if (shared && outputChangesSound(port->device)) key.port.direct = false;
         if (on && !catalog.inputs.empty() && !port) s.error = "This source is not available right now.";
         if (on && feedback) s.error = "On this version of Windows, system audio cannot be sent while sound from another computer plays on the same output.";
         if (auto c = captures.find(r.id); c != captures.end()) {
@@ -160,10 +161,10 @@ void ena_hub::updateSends(Now &next) {
             else if (!wanted || !(c->second.key == key)) close(r.id);
         }
         if (wanted && !captures.count(r.id) && !blocked(name)) {
-            try { Sending made{key, std::make_unique<Capture>(engine, *port, r, settings.mode)}; { std::lock_guard hold(lock); captures.emplace(r.id, std::move(made)); } failures.erase(name); }
+            try { Sending made{key, std::make_unique<Capture>(engine, key.port, r, settings.mode)}; { std::lock_guard hold(lock); captures.emplace(r.id, std::move(made)); } failures.erase(name); }
             catch (const Issue &e) { fail(name, e.text); if (systemAudioHearsEverything()) watcher->refresh(); }
         }
-        if (auto c = captures.find(r.id); c != captures.end()) { ena_source_targets(c->second.device->source, targets.data(), int(targets.size())); s.running = true; s.rate = c->second.device->rate; }
+        if (auto c = captures.find(r.id); c != captures.end()) { ena_source_targets(c->second.device->source, targets.data(), int(targets.size())); s.running = true; s.rate = c->second.device->rate; s.direct = c->second.device->isDirect(); }
         else if (on && s.error.empty()) s.error = failure(name);
         next.sends.push_back(s);
     }
@@ -190,7 +191,7 @@ void ena_hub::updateReceives(Now &next) {
         } else if (on && !port && !catalog.outputs.empty()) s.error = "This output is not available right now.";
         if (auto o = playbacks.find(id); o != playbacks.end() && wanted.count(id)) {
             ena_sink *sink = o->second.device->sink; ena_sink_gain(sink, float(r.volume)); ena_sink_stats x; ena_sink_peek_stats(sink, &x);
-            s.running = x.playing; s.rate = int(x.rate); s.latency = x.latency_ms; s.margin = x.margin_ms; s.drift = x.drift_ppm; s.gaps = x.gaps;
+            s.running = x.playing; s.rate = int(x.rate); s.latency = x.latency_ms; s.margin = x.margin_ms; s.drift = x.drift_ppm; s.gaps = x.gaps; s.dry = o->second.device->dry;
         } else if (s.error.empty()) s.error = failure(id);
         next.receives.push_back(s);
       }
