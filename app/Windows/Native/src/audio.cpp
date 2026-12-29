@@ -355,6 +355,8 @@ Capture::Capture(ena_engine *engine, const Port &port, const SendRoute &route, e
     source = ena_source_create(engine, route.id, rate); if (!source) throw Issue{"This device needs a sample rate from 8 to 192 kHz."};
     try { start("ena.capture", [this] { return run(); }); } catch (...) { ena_source_destroy(source); throw; }
 }
+void Capture::VolumeHook::release() { if (volume && watch) volume->UnregisterControlChangeNotify(watch.Get()); watch.Reset(); volume.Reset(); slider = nullptr; }
+Capture::VolumeHook::~VolumeHook() { release(); }
 Capture::~Capture() { stop(); ena_source_destroy(source); }
 
 void Capture::removeOwn(float *stereo, int frames, int64_t heard) {
