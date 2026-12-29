@@ -74,16 +74,28 @@ final class SystemOutput {
     private var lastLevel: Float = 1, lastMute: UInt32 = 0
     private var gain: Float = 1, silenced = false
     private var retry = DispatchTime.now()
+    private var elsewhere = Elsewhere()
 
     func stop() {
         if output != 0, Self.current == output, let real, real.object.isAlive { _ = real.object.makeDefault() }
         monitor = nil; real = nil; output = 0
     }
 
+    /// All processes with sound, and whether any of it goes to another device than `output` right now.
+    private static func playing(to output: AudioObjectID) -> [pid_t: Bool] {
+        var found = [pid_t: Bool]()
+        for p in system.ids(kAudioHardwarePropertyProcessObjectList) {
+            let pid = p.get(kAudioProcessPropertyPID, fallback: pid_t(-1)), plays = p.get(kAudioProcessPropertyIsRunningOutput, fallback: UInt32(0)) != 0
+            found[pid] = output != 0 && pid != getpid() && plays && p.ids(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput).contains { $0 != output }
+        }
+        return found
+    }
+
     func fallback() { stop(); retry = .now() + 5 }
 
     func update(mic: AudioObjectID, play: Bool) -> AudioPort? {
         guard DispatchTime.now() >= retry else { return nil }
+        if elsewhere.keepsTap(Self.playing(to: output), at: .now()) { stop(); return nil }
         let selected = Self.current
         let device = selected == output ? real?.object ?? 0 : selected
         guard device != 0, device.isAlive, let uid = device.string(kAudioDevicePropertyDeviceUID),
@@ -117,5 +129,21 @@ final class SystemOutput {
         if let monitor { monitorGain(monitor.pipe, silenced ? 0 : gain) }
         if selected != virtual && !virtual.makeDefault() { fallback(); return nil }
         return input
+    }
+}
+
+/// An app may play straight to a device of its choice and never reach our output. The tap hears it, so the tap
+/// takes over until that app quits. Apps that follow the default output get time to move over first.
+struct Elsewhere {
+    private var since = [pid_t: DispatchTime](), apps = Set<pid_t>()
+    mutating func keepsTap(_ playing: [pid_t: Bool], at now: DispatchTime) -> Bool {
+        apps = apps.filter { playing[$0] != nil }
+        since = since.filter { playing[$0.key] == true }
+        for (pid, away) in playing where away {
+            let start = since[pid] ?? now
+            since[pid] = start
+            if now >= start + 3 { apps.insert(pid) }
+        }
+        return !apps.isEmpty
     }
 }

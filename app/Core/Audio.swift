@@ -12,8 +12,8 @@ extension AudioObjectID {
         return withUnsafeMutablePointer(to: &v) { AudioObjectGetPropertyData(self, &a, 0, nil, &n, $0) } == noErr ? v : fallback
     }
     func string(_ key: UInt32) -> String? { self.get(key, fallback: Optional<Unmanaged<CFString>>.none)?.takeRetainedValue() as String? }
-    fileprivate func ids(_ key: UInt32) -> [AudioObjectID] {
-        var a = address(key), n: UInt32 = 0; guard AudioObjectGetPropertyDataSize(self, &a, 0, nil, &n) == noErr, n >= 4 else { return [] }
+    func ids(_ key: UInt32, _ scope: UInt32 = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+        var a = address(key, scope), n: UInt32 = 0; guard AudioObjectGetPropertyDataSize(self, &a, 0, nil, &n) == noErr, n >= 4 else { return [] }
         var vals = [UInt32](repeating: 0, count: Int(n) / 4); return AudioObjectGetPropertyData(self, &a, 0, nil, &n, &vals) == noErr ? Array(vals.prefix(Int(n) / 4)) : []
     }
     func channels(_ scope: UInt32) -> Int {
@@ -65,8 +65,10 @@ public struct Catalog: Equatable, Sendable {
             if let name = appNames[b] { c.inputs.append(AudioPort(id: "app:" + b, name: name, channels: 2, rate: rate, object: output)) }
         }
         if let micDevice {
-            var current = false
-            if micDriverUsable(micDevice, &current) { c.driver = current ? .current : .outdated; c.outputs.append(AudioPort(id: AudioPort.mic, name: "Easy Network Mic", channels: 2, rate: Int(ENAMicRate), object: micDevice)) } else { c.driver = .outdated }
+            var current = false, output = false
+            if micDriverUsable(micDevice, &current, &output) {
+                if #unavailable(macOS 26), !output { current = false } // only macOS 15 needs the driver's output
+                c.driver = current ? .current : .outdated; c.outputs.append(AudioPort(id: AudioPort.mic, name: "Easy Network Mic", channels: 2, rate: Int(ENAMicRate), object: micDevice)) } else { c.driver = .outdated }
         }
         return c
     }

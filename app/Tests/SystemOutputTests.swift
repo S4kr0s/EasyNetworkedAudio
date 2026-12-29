@@ -22,6 +22,23 @@ import Testing
     #expect(SystemOutput.localPlayback(s, online: online) == nil)
 }
 
+@Test func appsOnAnOutputOfTheirOwnKeepTheTap() {
+    var e = Elsewhere()
+    let start = DispatchTime.now()
+    let steps: [(playing: [pid_t: Bool], after: Double, tap: Bool)] = [
+        ([1: true, 2: false], 0, false),
+        ([1: false, 2: false], 2, false), // moved over in time
+        ([1: true], 4, false),
+        ([1: true], 7, true),
+        ([1: false], 60, true), // nobody is away from the tap, but this app would be again
+        ([:], 61, false)
+    ]
+    for step in steps {
+        let tap = e.keepsTap(step.playing, at: start + step.after)
+        #expect(tap == step.tap, "after \(step.after) s")
+    }
+}
+
 @Test func catalogOmitsBothSidesOfTheLoop() {
     #expect(!AudioPort.isPublicDevice(ENAOutputUID))
     #expect(!AudioPort.isPublicDevice(ENAReaderUID))

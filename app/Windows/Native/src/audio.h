@@ -121,6 +121,7 @@ class Playback : Stream {
     Playback(ena_engine *, uint64_t peer, int stream, const Port &, int pair, ena_mode);
     ~Playback();
     using Stream::lost;
+    std::atomic<int> dry{0}; // how often a block came too late for the device
     ena_sink *sink = nullptr;
     int rate = 0;
 
@@ -132,7 +133,8 @@ class Playback : Stream {
     int channels = 2, first = 0;
     OwnSound *own = nullptr;
     Microsoft::WRL::ComPtr<IAudioSessionControl> session; Microsoft::WRL::ComPtr<IAudioSessionEvents> sessionWatch;
-    UINT32 period = 0, buffer = 0, cushion = 0; // frames; cushion: kept in the device beyond one period, against late wake-ups
+    UINT32 period = 0, buffer = 0; // frames
+    int64_t spare = 0; // how long before the device needs it a block should be there
 };
 
 } // namespace ena
