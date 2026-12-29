@@ -13,6 +13,7 @@ struct Setup {
     double from = 48000, to = 48000, drift = 0;          // drift: how much faster the sender's clock runs
     unsigned packet = 32, block = 32, repeat = 32;       // repeat: frames each packet carries again
     double network = 0.0002, jitter = 0.0002, loss = 0, seconds = 20, stallAt = -1, stall = 0, stallEvery = 1e9;
+    double queueAt = -1, queue = 0, queueFor = 0, queueEvery = 1e9; // a copy fills the line: for `queueFor` every packet waits `queue`, then the line empties
     double skipAt = -1, skip = 0, skipEvery = 1e9, wobble = 0, pauseAt = 1e9, pause = 0; // the sender's own clock for frames stands still for `pause`; the device leaves out this much time; its time stamps are off by up to `wobble`
     double hz = 1000; float right = 1; double rightHz = 0; bool noise = false; // right: that channel as a multiple of the left one, or its own tone; noise instead of a tone
     ena::PlayoutPolicy policy{0.0005, 0.015};
@@ -36,6 +37,7 @@ Outcome simulate(const Setup &s, unsigned seed = 1) {
         while ((sent + s.packet) / sender + late(sent) <= t) {
             const double ready = (sent + s.packet) / sender + late(sent); double arrives = ready + s.network + s.jitter * uniform(random);
             if (const double since = ready - s.stallAt; s.stallAt > 0 && since > 0 && std::fmod(since, s.stallEvery) < s.stall) arrives = ready - std::fmod(since, s.stallEvery) + s.stall + s.network;
+            if (const double since = ready - s.queueAt; s.queueAt > 0 && since > 0) { const double in = std::fmod(since, s.queueEvery); if (in < s.queueFor) arrives += s.queue; else arrives = std::max(arrives, ready - in + s.queueFor + s.queue); }
             if (uniform(random) >= s.loss) wire.push_back({arrives, sent});
             sent += s.packet;
         }
@@ -207,4 +209,8 @@ TEST(playout_stops_quietly_and_starts_again) {
     float peak = 0, step = 0; for (size_t i = 48000; i + 1 < o.left.size(); ++i) { peak = std::max(peak, std::fabs(o.left[i])); step = std::max(step, std::fabs(o.left[i + 1] - o.left[i])); }
     CHECK(peak < 0.56, peak); CHECK(step < 0.12, step); CHECK(o.latency < 20, o.latency); // a click would be a step of up to 0.5
     return {};
+}
+TEST(playout_a_copy_on_the_same_line_is_not_heard) { // measured: a copy at full speed makes every packet wait 16.5 ms in the sender's network card
+    Setup s; s.policy = {0.0003, 0.02, 1}; s.block = 128; s.seconds = 60; s.queueAt = 5; s.queue = 0.0165; s.queueFor = 0.7; s.queueEvery = 6.5; s.hz = 440; Outcome o = simulate(s); CHECK(o.gaps == 0, o.gaps); CHECK(o.marred == 0, o.marred);
+    s.queueFor = 8; s.queueEvery = 1e9; o = simulate(s); CHECK(o.gaps == 0, o.gaps); CHECK(o.marred == 0, o.marred); CHECK(o.latency < 7.5, o.latency); return {}; // and afterwards the delay is short again
 }
