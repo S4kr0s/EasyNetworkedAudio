@@ -41,7 +41,11 @@ struct ena_sink {
 };
 
 struct ena_engine {
-    struct Path { ena::Address address; double rtt = 0; int64_t heard = 0, asked = 0; };
+    struct Path {
+        ena::Address address; double rtt = 0; int64_t heard = 0, asked = 0; struct Trip { int64_t at = 0; double rtt = 0; } trips[48] = {}; unsigned count = 0; // 48 trips: 10 s of the path in use
+        // The best trip of the last 10 s: what the way itself takes, whatever a busy computer adds now and then. 0 if there are fewer than `least`.
+        double best(int64_t t, unsigned least) const { double b = 0; unsigned n = 0; for (auto &x : trips) if (x.at && t - x.at < 10'000'000'000) { ++n; if (b == 0 || x.rtt < b) b = x.rtt; } return n < least ? 0 : b; }
+    };
     struct Incoming { double rate = 0; uint16_t epoch = 0; int64_t heard = 0; ena_sink *sink = nullptr; };
     struct Peer {
         ena_peer info{}; uint64_t handle = 0;

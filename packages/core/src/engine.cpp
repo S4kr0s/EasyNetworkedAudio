@@ -266,12 +266,13 @@ void ena_engine::handleData(const Address &from, const uint8_t *data, size_t siz
         case kPong: {
             const int64_t sent = in.get<int64_t>(); const uint8_t which = in.get<uint8_t>(); const int64_t got = in.get<int64_t>(); const uint32_t have = in.get<uint32_t>(); const int64_t back = in.get<int64_t>();
             const double rtt = (double(arrived) - double(sent)) - (double(back) - double(got)); if (!in.ok || rtt < 0 || rtt > 5e9 || which >= p.paths.size()) return;
-            p.versionAcked = have; Path &asked = p.paths[which]; asked.rtt = asked.rtt == 0 ? rtt : asked.rtt * 0.8 + rtt * 0.2; asked.heard = arrived;
+            p.versionAcked = have; Path &asked = p.paths[which]; asked.rtt = asked.rtt == 0 ? rtt : asked.rtt * 0.8 + rtt * 0.2; asked.heard = arrived; asked.trips[asked.count++ % 48] = {arrived, rtt};
             if (int(which) == p.path) {
                 p.rtt = asked.rtt; p.clock[p.clocks++ % 16] = {arrived, rtt, ((double(got) - double(sent)) + (double(back) - double(arrived))) / 2};
                 const Peer::Clock *best = &p.clock[0]; for (int i = 1; i < std::min(p.clocks, 16); ++i) if (p.clock[i].rtt < best->rtt) best = &p.clock[i];
                 p.offset = best->offset; // the fastest answer was delayed least, so it tells the time best
-            } else if (p.path >= 0 && asked.rtt < 0.6 * p.paths[size_t(p.path)].rtt && p.paths[size_t(p.path)].rtt > 0) { p.path = which; p.clocks = 0; copyText(p.info.address, addressText(asked.address)); }
+            } else if (p.path >= 0 && asked.best(arrived, 1) < 0.6 * p.paths[size_t(p.path)].best(arrived, 4)) { // best against best: a few late packets on the cable must not move the sound to Wi-Fi
+                p.path = which; p.clocks = 0; copyText(p.info.address, addressText(asked.address)); }
             break;
         }
         case kState: {

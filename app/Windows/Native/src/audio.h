@@ -107,8 +107,8 @@ class Capture : Stream {
     std::vector<Remover> removers; Remover::Room room; uint64_t output = 0; std::wstring device;
     struct VolumeHook { // follows what the output's volume does to the sound before we get it
         Microsoft::WRL::ComPtr<IAudioEndpointVolume> volume; Microsoft::WRL::ComPtr<IAudioEndpointVolumeCallback> watch; const Slider *slider = nullptr;
-        void release() { if (volume && watch) volume->UnregisterControlChangeNotify(watch.Get()); watch.Reset(); volume.Reset(); slider = nullptr; }
-        ~VolumeHook() { release(); }
+        void release();
+        ~VolumeHook();
     } hook;
     bool pauses = false; // endpoint loopback: no packets while nothing plays
 };
