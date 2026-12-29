@@ -73,28 +73,55 @@ average 50 to 200, about 100 clicks per run, two runs each). There were no gaps.
 - **Two clocks.** No two computers run equally fast. Playback speed follows the other clock by a few millionths, so
   the margin never runs empty and never grows.
 
+## System audio on Windows and macOS 15
+
+Both systems have a comfortable way to record what other apps play, and both hold the sound back there: Windows for 33 to
+53 ms, macOS 15 for 53 ms, whatever we ask for. Version 2.1 listens at the output itself instead.
+
+- **Windows.** The recording of a whole output comes much sooner than the recording of apps, but only in the rhythm of the
+  output, and it contains the sound we play ourselves. So we keep the output running in its shortest rhythm with a silent
+  stream and subtract our own sound, which is in there bit for bit ([echo.h](../app/Windows/Native/src/echo.h)).
+- **macOS 15.** While system audio is sent, the driver of Easy Network Mic adds an output called *EasyNetworkedAudio* and
+  the app makes it the default. What arrives there goes to the network and to the real output. Afterwards, and also when the
+  app crashes, everything is as before within two seconds.
+
+Measured with clicks from the moment they leave the output of the sending computer until they come out of a Mac mini, by
+cable, *Fastest*. The Mac mini had a load average of 40 to 85 from other work.
+
+| Sender | 2.0 | 2.1 | Largest in 2.1 |
+| --- | --- | --- | --- |
+| Windows 11 mini PC | 36.8 ms | 0.4 ms | 1.2 ms (95 %) |
+| the same, all processor cores busy | | 0.1 ms | 0.3 ms |
+| macOS 15.7 in a virtual machine | about 57 ms | 7.5 ms | 8.3 ms |
+| the same, all processor cores busy | | 6.2 ms | 12.9 ms (one of 78 clicks) |
+
+On Windows the sound is on its way before the local speaker plays it, so both are heard at the same time. From the moment the
+mixer has it, it takes 6 to 7 ms. A steady tone for 60 to 90 seconds had no gap in any of these cases, also not with sound in
+both directions at once.
+
+**Where the slow way remains.** The app switches by itself:
+
+- Only one app is sent, not the whole system audio (Windows about 45 ms, macOS 15 about 53 ms).
+- Windows: other apps play on a second output at the same time, the output has no own mute and is muted, or an effect changes
+  the sound after us. Half a minute after that has ended, the fast way is back.
+- Windows: outputs that hand over their sound late or changed. Voicemeeter and virtual cables take about 100 ms, and Oculus'
+  virtual headphones add a full-scale mark every 30 ms.
+- macOS 15: an app plays straight to an output of its own choice, the driver is missing or older than 2.1, or the app may not
+  use the microphone (macOS counts the hidden recording side of the driver as one).
+
+Some Realtek drivers only work in blocks of 10 ms. There the fast way takes 11 ms instead of 53 ms on Windows.
+
+## Playing on Windows
+
+From the Mac mini to a speaker on the mini PC, *Fastest* takes 13 ms: Windows wants each block 6.5 ms before the speaker
+plays it, and the shortest block is 2.9 ms. We found no way around that without taking the output away from all other apps. With a
+Realtek driver that only knows 10 ms blocks it was 53 ms on a PC busy with a game (one run each). Since 2.1 we hand each block over just before
+it is needed instead of right away, which saves 7 to 8 ms: 37 ms. The rest is network packets which that PC passes on up to 26 ms late.
+
 ## Limits
 
-- **System audio on macOS 15.** Two *Fastest* profiles in one macOS 15.7.7 VM, 48 kHz. All times below
-  are median / p95 / maximum in milliseconds. From device departure to the capture callback the process tap took
-  53.48 / 53.54 / 54.19 (noise correlation, first frame of each block). With driver build 4, clicks played to the
-  temporary default output reached the hidden input callback in 1.34 / 2.47 / 2.64 (618 detections in five runs,
-  128-frame input). Use the `callback` lines of `--bench-listen de.sakros.ena.reader` for that measurement.
-  Per-app capture, older or missing drivers and denied Microphone access still use the tap.
-
-  End to end into Easy Network Mic the original app took 56.91 / 57.15 / 57.21 (92 clicks). The new path took
-  7.36 / 8.78 / 9.86 in its best 23-second run (91 clicks), but **did not stay under 10 ms**. Across nine runs
-  we detected only 828 clicks in 257 seconds at four clicks per second, with 9.28 / 67.77 / 73.25 for those detected.
-  Even without a sender, 502 and 2,599 of 3,000 individual writes to the mic exceeded their 1 ms budget in two trials.
-
-  Over 620 seconds of 997 Hz on the left and deterministic noise on the right, with two CPU workers for the last
-  320 seconds, the reader saw 38 jumps and 3,620 silent frames (75 ms). All other stereo pairs matched the source
-  exactly. The player skipped 17 times and the reader 30 times. In a simultaneous 90-second test under load, the
-  hidden input had seven disturbances (75 ms), all at recorder skips, and the mic had 78.08 seconds affected.
-  We have no measurements from physical macOS 15 hardware.
-- **Windows.** The first measurements between a busy Windows 11 PC and a MacBook gave 63 ms from the Mac to the PC and
-  74 ms the other way in *Fastest*. Windows needs about 35 ms of that to record its own output, whatever we ask for, and
-  part of the rest belongs to the test itself. Real speakers on Windows were not measured.
+- macOS 15 was only measured in a virtual machine, not on a real Mac. Inside that machine alone, from one app to Easy Network
+  Mic, the virtual processor was often too late: median 9.3 ms, but single clicks took up to 73 ms.
 - **Not measured:** Wi-Fi, and nothing here was judged by ear.
 
 ## Measure it yourself
