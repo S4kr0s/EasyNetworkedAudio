@@ -288,16 +288,17 @@ struct SessionWatch : RuntimeClass<RuntimeClassFlags<ClassicCom>, IAudioSessionE
 };
 
 // Some virtual outputs (Voicemeeter, cables) hand over what they play only 100 ms later. The time stamps tell: an ordinary output
-// gives us its sound before it is heard, those give it afterwards.
+// gives us its sound before it is heard, those give it afterwards. Oculus' virtual headphones do too, and mark every 30 ms with one
+// sample at full level that nobody played.
 bool handsOverInTime(const std::wstring &device) {
     ComPtr<IAudioClient> client; ComPtr<IAudioCaptureClient> capture; Format format(nullptr, CoTaskMemFree); openShared(device, ENA_FASTEST, AUDCLNT_STREAMFLAGS_LOOPBACK, client, format);
     const Handle ready(CreateEventW(nullptr, FALSE, FALSE, nullptr)); check(client->SetEventHandle(ready.raw)); check(client->GetService(IID_PPV_ARGS(&capture))); check(client->Start());
-    int before = 0, after = 0; const int64_t end = now() + 500'000'000;
+    int before = 0, after = 0, marks = 0; const int channels = format->nChannels; const int64_t end = now() + 500'000'000;
     while (before + after < 12 && now() < end) {
         WaitForSingleObject(ready.raw, 50); BYTE *data = nullptr; UINT32 frames = 0; DWORD flags = 0; UINT64 position = 0, stamp = 0;
-        while (capture->GetBuffer(&data, &frames, &flags, &position, &stamp) == S_OK) { if (!(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)) ++(int64_t(stamp) * 100 > now() ? before : after); capture->ReleaseBuffer(frames); }
+        while (capture->GetBuffer(&data, &frames, &flags, &position, &stamp) == S_OK) { if (!(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)) ++(int64_t(stamp) * 100 > now() ? before : after); if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) marks += loneSpikes(reinterpret_cast<const float *>(data), int(frames), channels); capture->ReleaseBuffer(frames); }
     }
-    client->Stop(); return before > 3 * after;
+    client->Stop(); return before > 3 * after && marks < 2;
 }
 } // namespace
 
@@ -402,7 +403,7 @@ Playback::Playback(ena_engine *engine, uint64_t peer, int stream, const Port &po
     Format format(nullptr, CoTaskMemFree); period = openShared(port.device, mode, 0, client, format); rate = int(format->nSamplesPerSec); channels = format->nChannels; first = pair >= 0 && pair + 1 < channels ? pair : 0;
     if (channels < 2) throw Issue{"This output has only one channel."};
     check(client->GetBufferSize(&buffer)); check(client->GetService(IID_PPV_ARGS(&render))); check(client->GetService(IID_PPV_ARGS(&clock)));
-    cushion = UINT32(rate * (mode == ENA_FASTEST ? 0 : mode == ENA_BALANCED ? 0.002 : 0.008));
+    spare = mode == ENA_FASTEST ? 2'500'000 : mode == ENA_BALANCED ? 5'000'000 : 8'000'000 + int64_t(period * 1e9 / rate);
     sink = ena_sink_create(engine, peer, stream, rate, mode); if (!sink) throw Issue{"This output is not ready."};
     if (first == 0) own = takeSlot(port.device); // only the first two channels are ever captured
     if (own) {
@@ -419,14 +420,16 @@ HRESULT Playback::run() {
     BYTE *data = nullptr; UINT64 frequency = 0, written = 0; HRESULT r = clock->GetFrequency(&frequency); if (FAILED(r) || !frequency) return FAILED(r) ? r : E_FAIL;
     const UINT32 begin = std::min(period, buffer); r = render->GetBuffer(begin, &data); if (FAILED(r)) return r;
     render->ReleaseBuffer(begin, AUDCLNT_BUFFERFLAGS_SILENT); written = begin; if (own) own->write(nullptr, nullptr, 0, int(begin)); r = client->Start(); if (FAILED(r)) return r;
-    HeardClock device; int64_t woke = 0; int late = 0; const int64_t block = int64_t(period * 1e9 / rate);
+    HeardClock device; const int64_t block = int64_t(period * 1e9 / rate); Handover handover(block, spare); const Handle timer{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)};
     while (wait(2000, r)) {
         if (r == S_FALSE) return AUDCLNT_E_DEVICE_INVALIDATED;
-        const int64_t t = now(); if (woke && cushion < period && t - woke > block * 9 / 5 && ++late % 4 == 0) cushion = std::min(cushion + period / 4, period); woke = t; // this computer wakes us late: keep more in the device
+        int64_t t = now(); const int64_t early = handover.asked(t) - t;
+        if (LARGE_INTEGER pause; timer.raw && early > 1'000'000) { pause.QuadPart = -early / 100; if (SetWaitableTimer(timer.raw, &pause, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer.raw, 20); t = now(); }
+        handover.wrote(t);
         UINT32 padding = 0; r = client->GetCurrentPadding(&padding); if (FAILED(r)) return r;
-        const UINT32 full = std::min(period + cushion, buffer); if (padding >= full) continue;
+        const UINT32 full = std::min(period + UINT32(double(handover.cushion()) * rate / 1e9), buffer); if (padding >= full) continue;
         UINT64 position = 0, stamp = 0; int64_t heard = t + int64_t(padding * 1e9 / rate);
-        if (clock->GetPosition(&position, &stamp) == S_OK && position) device.report(t, int64_t(stamp) * 100 - int64_t(double(position) * 1e9 / double(frequency)));
+        if (clock->GetPosition(&position, &stamp) == S_OK && position && device.report(t, int64_t(stamp) * 100 - int64_t(double(position) * 1e9 / double(frequency)), block)) { handover.missed(t); ++dry; }
         if (device) { heard = device.of(written, rate); if (own) own->heard(device.of(0, rate)); }
         const UINT32 frames = full - padding; r = render->GetBuffer(frames, &data); if (FAILED(r)) return r;
         auto *x = reinterpret_cast<float *>(data); if (channels > 2) std::memset(x, 0, size_t(frames) * size_t(channels) * sizeof(float));

@@ -21,7 +21,7 @@ void micPumpAdd(MicPump *, ena_sink *);
 void micPumpRemove(MicPump *, ena_sink *);        // returns once the pump no longer reads the sink
 int micPumpError(MicPump *);
 void micPumpDestroy(MicPump *);
-bool micDriverUsable(AudioObjectID device, bool *current); // current: also supports system output
+bool micDriverUsable(AudioObjectID device, bool *current, bool *output); // output: can also stand in as the system's output
 
 // Local playback of macOS 15 system audio.
 typedef struct LocalMonitor LocalMonitor;

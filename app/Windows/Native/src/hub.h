@@ -28,7 +28,7 @@ struct ena_hub {
     struct Receiving { ReceiveKey key; std::unique_ptr<ena::Playback> device; };
     struct PeerNow { std::string id, name, address; bool online = false, wireless = false; double roundTrip = 0; ena::PeerState state; std::vector<int> incoming; };
     struct SendNow { int id = 0; bool running = false, direct = false; int rate = 0; std::string error; };
-    struct ReceiveNow { std::string peer; int stream = 0; bool running = false; int rate = 0; double latency = 0, margin = 0, drift = 0; uint64_t gaps = 0; std::string error; std::string id() const { return peer + ":" + std::to_string(stream); } };
+    struct ReceiveNow { std::string peer; int stream = 0; bool running = false; int rate = 0; double latency = 0, margin = 0, drift = 0; uint64_t gaps = 0; int dry = 0; std::string error; std::string id() const { return peer + ":" + std::to_string(stream); } };
     struct Now { std::vector<PeerNow> peers; std::vector<SendNow> sends; std::vector<ReceiveNow> receives; std::string networkError; };
 
     void run();

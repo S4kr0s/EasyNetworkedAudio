@@ -45,7 +45,7 @@ struct MicPump {
 };
 static AudioObjectPropertyAddress at(UInt32 key) { return (AudioObjectPropertyAddress){key, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}; }
 static bool offers(AudioObjectID device, UInt32 key) { AudioObjectPropertyAddress a = at(key); Boolean settable = false; return AudioObjectHasProperty(device, &a) && AudioObjectIsPropertySettable(device, &a, &settable) == noErr && settable; }
-bool micDriverUsable(AudioObjectID device, bool *current) { const bool new = offers(device, ENAMicProperty); if (current) *current = new && offers(device, ENAOutputProperty); return new || offers(device, ENAMicPropertyV2); }
+bool micDriverUsable(AudioObjectID device, bool *current, bool *output) { const bool new = offers(device, ENAMicProperty); if (current) *current = new; if (output) *output = offers(device, ENAOutputProperty); return new || offers(device, ENAMicPropertyV2); }
 
 static void *pump(void *context) {
     MicPump *p = context; pthread_setname_np("ena.mic"); mach_timebase_info_data_t base; mach_timebase_info(&base);
@@ -68,7 +68,7 @@ static void *pump(void *context) {
     return NULL;
 }
 MicPump *micPumpCreate(AudioObjectID device) {
-    if (!micDriverUsable(device, NULL)) return NULL; const bool current = offers(device, ENAMicProperty);
+    bool current = false; if (!micDriverUsable(device, &current, NULL)) return NULL;
     MicPump *p = calloc(1, sizeof *p); p->device = device; p->property = current ? ENAMicProperty : ENAMicPropertyV2; p->frames = current ? BlockFrames : ENAMicFramesV2; p->lead = current ? LeadFrames : LeadFramesV2; p->ticks = enaTicksPerFrame(); p->lock = OS_UNFAIR_LOCK_INIT;
     AudioObjectPropertyAddress a = at(p->property); CFTypeRef origin = NULL; UInt32 size = sizeof origin; int64_t value = 0;
     const bool ok = AudioObjectGetPropertyData(device, &a, 0, NULL, &size, &origin) == noErr && origin && CFGetTypeID(origin) == CFNumberGetTypeID() && CFNumberGetValue(origin, kCFNumberSInt64Type, &value) && value > 0;

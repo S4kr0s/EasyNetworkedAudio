@@ -139,7 +139,7 @@ void ena_hub::tick() {
         peers.add(Json::object().set("id", p.id).set("name", p.name).set("address", p.address).set("online", p.online).set("wireless", p.wireless).set("roundTrip", std::round(p.roundTrip * 100) / 100).set("incoming", in).set("state", p.state.json()));
     }
     for (auto &s : next.sends) sends.add(Json::object().set("id", s.id).set("running", s.running).set("rate", s.rate).set("direct", s.direct).set("error", orNull(s.error)));
-    for (auto &r : next.receives) receives.add(Json::object().set("peer", r.peer).set("stream", r.stream).set("running", r.running).set("rate", r.rate).set("latency", std::round(r.latency * 100) / 100).set("margin", std::round(r.margin * 100) / 100).set("drift", std::round(r.drift * 10) / 10).set("gaps", double(r.gaps)).set("error", orNull(r.error)));
+    for (auto &r : next.receives) receives.add(Json::object().set("peer", r.peer).set("stream", r.stream).set("running", r.running).set("rate", r.rate).set("latency", std::round(r.latency * 100) / 100).set("margin", std::round(r.margin * 100) / 100).set("drift", std::round(r.drift * 10) / 10).set("gaps", double(r.gaps)).set("dry", r.dry).set("error", orNull(r.error)));
     publish(statusText, Json::object().set("peers", peers).set("sends", sends).set("receives", receives).set("networkError", orNull(next.networkError)).dump(), ENA_HUB_STATUS);
     lastTick = now();
 }
@@ -191,7 +191,7 @@ void ena_hub::updateReceives(Now &next) {
         } else if (on && !port && !catalog.outputs.empty()) s.error = "This output is not available right now.";
         if (auto o = playbacks.find(id); o != playbacks.end() && wanted.count(id)) {
             ena_sink *sink = o->second.device->sink; ena_sink_gain(sink, float(r.volume)); ena_sink_stats x; ena_sink_peek_stats(sink, &x);
-            s.running = x.playing; s.rate = int(x.rate); s.latency = x.latency_ms; s.margin = x.margin_ms; s.drift = x.drift_ppm; s.gaps = x.gaps;
+            s.running = x.playing; s.rate = int(x.rate); s.latency = x.latency_ms; s.margin = x.margin_ms; s.drift = x.drift_ppm; s.gaps = x.gaps; s.dry = o->second.device->dry;
         } else if (s.error.empty()) s.error = failure(id);
         next.receives.push_back(s);
       }
