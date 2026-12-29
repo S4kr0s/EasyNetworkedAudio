@@ -39,7 +39,7 @@ func tr(_ key: String, _ arguments: CVarArg...) -> String { String(format: tr(ke
 
     func refresh() {
         var names = [String: String](); for a in NSWorkspace.shared.runningApplications { if let b = a.bundleIdentifier, let n = a.localizedName, names[b] == nil { names[b] = n } }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in let c = Catalog.read(appNames: names); DispatchQueue.main.async { guard let self, self.hub != nil else { return }; if c != self.catalog { self.catalog = c }; self.hub?.apply(c) } }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in let c = Catalog.read(appNames: names); DispatchQueue.main.async { guard let self, self.hub != nil else { return }; if c != self.catalog { self.catalog = c; self.askForMicrophone() }; self.hub?.apply(c) } }
     }
 
     // MARK: Settings
@@ -58,7 +58,9 @@ func tr(_ key: String, _ arguments: CVarArg...) -> String { String(format: tr(ke
     }
     private func askForMicrophone() {
         microphone = AVCaptureDevice.authorizationStatus(for: .audio)
-        guard microphone == .notDetermined, settings.sends.contains(where: { $0.on && !$0.source.hasPrefix("app:") && $0.source != AudioPort.mix }) else { return }
+        let usesDriver: Bool
+        if #available(macOS 26, *) { usesDriver = false } else { usesDriver = catalog.driver == .current }
+        guard microphone == .notDetermined, settings.sends.contains(where: { $0.on && !$0.source.hasPrefix("app:") && ($0.source != AudioPort.mix || usesDriver) }) else { return }
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in DispatchQueue.main.async { guard let self else { return }; self.microphone = AVCaptureDevice.authorizationStatus(for: .audio) } }
     }
     /// The person may come back from System Settings.
