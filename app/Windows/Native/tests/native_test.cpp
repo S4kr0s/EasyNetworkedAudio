@@ -60,6 +60,11 @@ TEST(blocks_are_handed_over_just_in_time) {
     for (int i = 0; i < 40; ++i) { t += block; h.missed(t); }
     CHECK(h.spare() == 2 * block && h.cushion() == block, double(h.spare()) / ms); at = h.asked(t); CHECK(at == t, double(at - t) / ms); return {};
 }
+TEST(an_uneven_device_gets_more_in_hand_but_one_hiccup_does_not_count) {
+    constexpr int64_t ms = 1'000'000, block = 10 * ms; const auto play = [&](Handover &h, int blocks, int every, int64_t t) { for (int i = 0; i < blocks; ++i, t += block) { h.wrote(h.asked(t) + (i % 3 ? 0 : 1 * ms)); if (i % every == 0) h.missed(t); } return t; };
+    Handover h(block, 2'500'000); const int64_t t = play(h, 10, 1, 1000 * ms); CHECK(h.spare() == 2'500'000, double(h.spare()) / ms); // ten in a row, then never again
+    play(h, 1000, 10, t + 10'000 * ms); CHECK(h.spare() == 2 * block, double(h.spare()) / ms); return {}; // ten every second
+}
 TEST(marks_of_a_driver_are_no_sound) {
     std::vector<float> x(2 * 4800); for (size_t i = 0; i < 4800; ++i) x[2 * i] = x[2 * i + 1] = float(std::sin(double(i) * 0.05)); CHECK(!loneSpikes(x.data(), 4800, 2), 0); // loud, but music
     for (size_t i = 703; i < 4800; i += 1440) x[2 * i] = x[2 * i] > 0 ? -1.f : 1.f; const int n = loneSpikes(x.data(), 4800, 2); CHECK(n == 3, n); return {};
