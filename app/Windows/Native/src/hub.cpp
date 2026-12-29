@@ -138,10 +138,18 @@ void ena_hub::tick() {
         Json in = Json::list(); for (int s : p.incoming) in.add(s);
         peers.add(Json::object().set("id", p.id).set("name", p.name).set("address", p.address).set("online", p.online).set("wireless", p.wireless).set("roundTrip", std::round(p.roundTrip * 100) / 100).set("incoming", in).set("state", p.state.json()));
     }
-    for (auto &s : next.sends) sends.add(Json::object().set("id", s.id).set("running", s.running).set("rate", s.rate).set("direct", s.direct).set("error", orNull(s.error)));
+    for (auto &s : next.sends) sends.add(Json::object().set("id", s.id).set("running", s.running).set("rate", s.rate).set("direct", s.direct).set("error", orNull(s.error)).set("slow", s.slow.why.empty() ? Json() : slowJson(s.slow)));
     for (auto &r : next.receives) receives.add(Json::object().set("peer", r.peer).set("stream", r.stream).set("running", r.running).set("rate", r.rate).set("latency", std::round(r.latency * 100) / 100).set("margin", std::round(r.margin * 100) / 100).set("drift", std::round(r.drift * 10) / 10).set("gaps", double(r.gaps)).set("dry", r.dry).set("error", orNull(r.error)));
     publish(statusText, Json::object().set("peers", peers).set("sends", sends).set("receives", receives).set("networkError", orNull(next.networkError)).dump(), ENA_HUB_STATUS);
     lastTick = now();
+}
+
+// Why this source comes late, as far as the user can do something about it.
+PeerState::Slow ena_hub::slow(const Port &port) const {
+    if (port.kind == "app") return {"single", "", ""};
+    if (port.kind != "system" || systemAudioHearsEverything()) return {};
+    if (!catalog.elsewhereOutput.empty()) return {"app", catalog.elsewhereApp, catalog.elsewhereOutput};
+    const Port *output = Catalog::find(catalog.outputs, kDefaultOutput); return output ? PeerState::Slow{"output", "", output->name} : PeerState::Slow{};
 }
 
 void ena_hub::updateSends(Now &next) {
@@ -164,7 +172,7 @@ void ena_hub::updateSends(Now &next) {
             try { Sending made{key, std::make_unique<Capture>(engine, key.port, r, settings.mode)}; { std::lock_guard hold(lock); captures.emplace(r.id, std::move(made)); } failures.erase(name); }
             catch (const Issue &e) { fail(name, e.text); if (systemAudioHearsEverything()) watcher->refresh(); }
         }
-        if (auto c = captures.find(r.id); c != captures.end()) { ena_source_targets(c->second.device->source, targets.data(), int(targets.size())); s.running = true; s.rate = c->second.device->rate; s.direct = c->second.device->isDirect(); }
+        if (auto c = captures.find(r.id); c != captures.end()) { ena_source_targets(c->second.device->source, targets.data(), int(targets.size())); s.running = true; s.rate = c->second.device->rate; s.direct = c->second.device->isDirect(); if (!s.direct) s.slow = slow(*port); }
         else if (on && s.error.empty()) s.error = failure(name);
         next.sends.push_back(s);
     }
@@ -213,7 +221,7 @@ void ena_hub::tell(const Now &now) {
     for (auto &p : now.peers) if (p.online) {
         PeerState s; if (auto a = asks.find(p.id); a != asks.end()) s = a->second;
         s.name = name; s.os = "windows"; s.kind = computerKind(); s.app = version;
-        for (auto &r : settings.sends) if (r.on && !settings.paused && std::find(r.targets.begin(), r.targets.end(), p.id) != r.targets.end()) if (const Port *port = Catalog::find(catalog.inputs, r.source)) s.streams.push_back({r.id, port->name, port->kind});
+        for (auto &r : settings.sends) if (r.on && !settings.paused && std::find(r.targets.begin(), r.targets.end(), p.id) != r.targets.end()) if (const Port *port = Catalog::find(catalog.inputs, r.source)) { const auto n = std::find_if(now.sends.begin(), now.sends.end(), [&](auto &x) { return x.id == r.id; }); s.streams.push_back({r.id, port->name, port->kind, n == now.sends.end() ? PeerState::Slow{} : n->slow}); }
         for (size_t i = 0; i < std::min<size_t>(catalog.outputs.size(), 32); ++i) s.outputs.push_back({catalog.outputs[i].id, catalog.outputs[i].name, catalog.outputs[i].kind});
         for (auto &r : now.receives) if (r.peer == p.id) { const auto route = settings.receive(p.id, r.stream); if (settings.paused || !route.on) s.muted.push_back(r.stream); else s.playing.push_back({r.stream, route.output, r.running ? std::round(r.latency * 2) / 2 : 0}); }
         const std::string text = s.json().dump(); ena_set_state(engine, unhex(p.id), text.data(), int(text.size()));

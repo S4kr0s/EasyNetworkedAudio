@@ -39,7 +39,9 @@ struct ReceiveRoute {
 };
 
 struct PeerState {
-    struct Stream { int id = 0; std::string name, kind; bool operator==(const Stream &) const = default; };
+    // Why a sound takes the slow way: "app" (`app` plays on `output`, not on the default one), "output" (`output` hands over late), "single" (one app is sent), "driver" (macOS). Empty: it does not.
+    struct Slow { std::string why, app, output; bool operator==(const Slow &) const = default; };
+    struct Stream { int id = 0; std::string name, kind; Slow slow{}; bool operator==(const Stream &) const = default; };
     struct Output { std::string id, name, kind; bool operator==(const Output &) const = default; };
     struct Playing { int stream = 0; std::string output; double ms = 0; bool operator==(const Playing &) const = default; };
     struct Ask { int stream = 0; std::string output; double at = 0; bool operator==(const Ask &) const = default; };
@@ -53,6 +55,7 @@ struct PeerState {
     PeerState cleaned() const;
     Json json() const;
 };
+Json slowJson(const PeerState::Slow &);
 
 struct Settings {
     std::string computer = hex(randomID()); ena_mode mode = ENA_BALANCED; bool visible = true, resume = true, paused = false; // paused: everything stops, the routes stay

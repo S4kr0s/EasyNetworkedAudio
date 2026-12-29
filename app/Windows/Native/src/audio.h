@@ -32,6 +32,7 @@ struct Port {
 };
 struct Catalog {
     std::vector<Port> inputs, outputs;
+    std::string elsewhereApp, elsewhereOutput; // the app that keeps system audio from being direct, by playing on this output
     bool operator==(const Catalog &) const = default;
     static const Port *find(const std::vector<Port> &list, const std::string &id);
 };
