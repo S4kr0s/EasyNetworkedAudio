@@ -105,8 +105,11 @@ class Capture : Stream {
     bool loopback = false, direct = false, changed = false;
     std::unique_ptr<Pace> pace;
     std::vector<Remover> removers; Remover::Room room; uint64_t output = 0; std::wstring device;
-    Microsoft::WRL::ComPtr<IAudioEndpointVolume> volume; Microsoft::WRL::ComPtr<IAudioEndpointVolumeCallback> volumeWatch;
-    std::atomic<float> *slider = nullptr; // what the output's volume does to the sound before we get it
+    struct VolumeHook { // follows what the output's volume does to the sound before we get it
+        Microsoft::WRL::ComPtr<IAudioEndpointVolume> volume; Microsoft::WRL::ComPtr<IAudioEndpointVolumeCallback> watch; const Slider *slider = nullptr;
+        void release() { if (volume && watch) volume->UnregisterControlChangeNotify(watch.Get()); watch.Reset(); volume.Reset(); slider = nullptr; }
+        ~VolumeHook() { release(); }
+    } hook;
     bool pauses = false; // endpoint loopback: no packets while nothing plays
 };
 

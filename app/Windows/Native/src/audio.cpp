@@ -260,21 +260,22 @@ bool Stream::wait(DWORD milliseconds, HRESULT &result) {
 
 namespace {
 // Our playbacks, for the capture that has to take them out again. Slots are used again but never freed, so the audio threads need no lock.
-struct Slot { OwnSound sound; std::atomic<uint64_t> output{0}; bool used = false; };
+struct Slot { OwnSound sound; std::atomic<uint64_t> output{0}; bool used = false; int64_t freed = 0; };
 constexpr int kSlots = ENA_MAX_PEERS * ENA_MAX_STREAMS; std::atomic<Slot *> slots[kSlots]; std::mutex slotLock;
 uint64_t outputKey(const std::wstring &device) { return std::hash<std::wstring>{}(device) | 1; }
 OwnSound *takeSlot(const std::wstring &device) {
     std::lock_guard hold(slotLock);
-    for (auto &s : slots) { Slot *p = s.load(); if (p && p->used) continue; if (!p) p = new Slot; p->used = true; p->sound.begin(); p->output = outputKey(device); s = p; return &p->sound; }
+    for (auto &s : slots) { Slot *p = s.load(); if (p && (p->used || now() - p->freed < 1'000'000'000)) continue; if (!p) p = new Slot; /* a slot rests until its last frames have been played */ p->used = true; p->sound.begin(); p->output = outputKey(device); s = p; return &p->sound; }
     return nullptr;
 }
-void giveBack(OwnSound *own) { std::lock_guard hold(slotLock); for (auto &s : slots) if (Slot *p = s.load(); p && &p->sound == own) p->used = false; } // its last frames are still being played, so the rest stays
+void giveBack(OwnSound *own) { std::lock_guard hold(slotLock); for (auto &s : slots) if (Slot *p = s.load(); p && &p->sound == own) { p->used = false; p->freed = now(); } }
 
 std::mutex knownLock; std::map<std::wstring, bool> inTime; std::set<std::wstring> changing; // what we learned about outputs since the start
 
 struct VolumeWatch : RuntimeClass<RuntimeClassFlags<ClassicCom>, IAudioEndpointVolumeCallback> {
-    IAudioEndpointVolume *volume; std::atomic<float> level{1}; explicit VolumeWatch(IAudioEndpointVolume *v) : volume(v) { bool silent; level = softVolume(v, silent); }
-    STDMETHOD(OnNotify)(AUDIO_VOLUME_NOTIFICATION_DATA *) override { bool silent; level = softVolume(volume, silent); return S_OK; }
+    IAudioEndpointVolume *volume; Slider slider; explicit VolumeWatch(IAudioEndpointVolume *v) : volume(v), slider(level(v)) {}
+    STDMETHOD(OnNotify)(AUDIO_VOLUME_NOTIFICATION_DATA *) override { slider.set(level(volume), now()); return S_OK; } // unregistered before `volume` goes
+    static float level(IAudioEndpointVolume *v) { bool silent; return softVolume(v, silent); }
 };
 struct SessionWatch : RuntimeClass<RuntimeClassFlags<ClassicCom>, IAudioSessionEvents> {
     OwnSound *own; explicit SessionWatch(OwnSound *o) : own(o) {}
@@ -326,11 +327,11 @@ bool Capture::openDirect(const Port &port, ena_mode mode) {
         std::optional<bool> known; { std::lock_guard hold(knownLock); if (auto k = inTime.find(port.device); k != inTime.end()) known = k->second; } if (known == false) return false;
         pace = std::make_unique<Pace>(port, mode);
         if (!known) { known = handsOverInTime(port.device); std::lock_guard hold(knownLock); inTime[port.device] = *known; if (!*known) { pace.reset(); return false; } }
-        ComPtr<IMMDevice> d; check(enumerator()->GetDevice(port.device.c_str(), &d)); check(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &volume)); 
-        auto watch = Make<VolumeWatch>(volume.Get()); volumeWatch = watch; slider = &watch->level; check(volume->RegisterControlChangeNotify(watch.Get()));
-        Format format(nullptr, CoTaskMemFree); openShared(port.device, mode, AUDCLNT_STREAMFLAGS_LOOPBACK, client, format); rate = int(format->nSamplesPerSec); channels = format->nChannels; if (channels < 1) check(AUDCLNT_E_UNSUPPORTED_FORMAT);
+        ComPtr<IMMDevice> d; check(enumerator()->GetDevice(port.device.c_str(), &d)); check(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &hook.volume));
+        auto watch = Make<VolumeWatch>(hook.volume.Get()); check(hook.volume->RegisterControlChangeNotify(watch.Get())); hook.watch = watch; hook.slider = &watch->slider;
+        Format format(nullptr, CoTaskMemFree); openShared(port.device, mode, AUDCLNT_STREAMFLAGS_LOOPBACK, client, format); rate = int(format->nSamplesPerSec); channels = format->nChannels; if (channels != 2) check(AUDCLNT_E_UNSUPPORTED_FORMAT); // more need mixing down, which process loopback does
         device = port.device; output = outputKey(device); removers.assign(kSlots, Remover(rate)); return direct = true;
-    } catch (const Issue &) { pace.reset(); client.Reset(); return false; }
+    } catch (const Issue &) { hook.release(); pace.reset(); client.Reset(); return false; }
 }
 
 Capture::Capture(ena_engine *engine, const Port &port, const SendRoute &route, ena_mode mode) {
@@ -354,7 +355,7 @@ Capture::Capture(ena_engine *engine, const Port &port, const SendRoute &route, e
     source = ena_source_create(engine, route.id, rate); if (!source) throw Issue{"This device needs a sample rate from 8 to 192 kHz."};
     try { start("ena.capture", [this] { return run(); }); } catch (...) { ena_source_destroy(source); throw; }
 }
-Capture::~Capture() { stop(); if (volume && volumeWatch) volume->UnregisterControlChangeNotify(volumeWatch.Get()); ena_source_destroy(source); }
+Capture::~Capture() { stop(); ena_source_destroy(source); }
 
 void Capture::removeOwn(float *stereo, int frames, int64_t heard) {
     for (int i = 0; i < kSlots; ++i) {
@@ -383,7 +384,7 @@ HRESULT Capture::run() {
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) silence(int(frames), time);
             else if (direct) {
                 // Stamped with when it will be heard here. We have it before that, and the other computer may be faster: so what counts is when the mixer made it.
-                const auto *x = reinterpret_cast<const float *>(data); const float volumeUndone = 1 / std::max(slider->load(std::memory_order_relaxed), 1e-5f); const int64_t mixed = std::min(time, now() - int64_t(frames * 1e9 / rate));
+                const auto *x = reinterpret_cast<const float *>(data); float peak = 0; for (int i = 0; i < int(frames) * channels; ++i) peak = std::max(peak, std::fabs(x[i])); const float volumeUndone = hook.slider->undo(peak, now()); const int64_t mixed = std::min(time, now() - int64_t(frames * 1e9 / rate));
                 for (int done = 0, n; done < int(frames); done += n) {
                     n = std::min(int(frames) - done, Remover::kBlock); for (int i = 0; i < n; ++i) { mine[2 * i] = x[(done + i) * channels + left] * volumeUndone; mine[2 * i + 1] = x[(done + i) * channels + right] * volumeUndone; }
                     removeOwn(mine, n, time + int64_t(done * 1e9 / rate)); ena_source_write(source, mine, mine + 1, 2, n, mixed + int64_t(done * 1e9 / rate));

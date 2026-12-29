@@ -129,8 +129,9 @@ final class AudioIO {
     private func makeTap(_ port: AudioPort, mute: Bool) throws {
         let procs = system.ids(kAudioHardwarePropertyProcessObjectList), desc: CATapDescription
         if port.id == AudioPort.mix {
-            let own = procs.filter { $0.get(kAudioProcessPropertyPID, fallback: pid_t(-1)) == getpid() }, mixers = procs.filter { AudioPort.replayingMixers.contains($0.string(kAudioProcessPropertyBundleID) ?? "") }
-            desc = CATapDescription(stereoGlobalTapButExcludeProcesses: own + mixers)
+            let own = procs.filter { $0.get(kAudioProcessPropertyPID, fallback: pid_t(-1)) == getpid() }, left = AudioPort.replayingMixers + [Bundle.main.bundleIdentifier].compactMap { $0 } // a second copy of this app plays received sound too
+            let others = procs.filter { !own.contains($0) && left.contains($0.string(kAudioProcessPropertyBundleID) ?? "") }
+            desc = CATapDescription(stereoGlobalTapButExcludeProcesses: own + others)
             if #available(macOS 26, *), let id = Bundle.main.bundleIdentifier { desc.bundleIDs = [id] + AudioPort.replayingMixers; desc.isProcessRestoreEnabled = true }
             else if own.isEmpty { throw Issue(L("Waiting for macOS to register this app\u{2019}s own playback.")) }
         } else {
