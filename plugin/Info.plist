@@ -17,7 +17,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>2.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>CFPlugInFactories</key>
 	<dict>
 		<key>DDB23257-44A5-4AA6-885B-B3EDB65CD98B</key>

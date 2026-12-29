@@ -3,28 +3,28 @@ import Engine
 import Foundation
 
 private func check(_ status: OSStatus, _ action: String) throws { if status != noErr { throw Issue(L("%@ failed (%d). Check Privacy & Security → Screen & System Audio Recording.", action, Int(status))) } }
-private let system = AudioObjectID(kAudioObjectSystemObject)
-private func address(_ key: UInt32, _ scope: UInt32 = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress { .init(mSelector: key, mScope: scope, mElement: kAudioObjectPropertyElementMain) }
+let system = AudioObjectID(kAudioObjectSystemObject)
+func address(_ key: UInt32, _ scope: UInt32 = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress { .init(mSelector: key, mScope: scope, mElement: kAudioObjectPropertyElementMain) }
 
 extension AudioObjectID {
-    fileprivate func get<T>(_ key: UInt32, fallback: T) -> T {
-        var a = address(key), v = fallback, n = UInt32(MemoryLayout<T>.size)
+    func get<T>(_ key: UInt32, _ scope: UInt32 = kAudioObjectPropertyScopeGlobal, fallback: T) -> T {
+        var a = address(key, scope), v = fallback, n = UInt32(MemoryLayout<T>.size)
         return withUnsafeMutablePointer(to: &v) { AudioObjectGetPropertyData(self, &a, 0, nil, &n, $0) } == noErr ? v : fallback
     }
-    fileprivate func string(_ key: UInt32) -> String? { self.get(key, fallback: Optional<Unmanaged<CFString>>.none)?.takeRetainedValue() as String? }
+    func string(_ key: UInt32) -> String? { self.get(key, fallback: Optional<Unmanaged<CFString>>.none)?.takeRetainedValue() as String? }
     fileprivate func ids(_ key: UInt32) -> [AudioObjectID] {
         var a = address(key), n: UInt32 = 0; guard AudioObjectGetPropertyDataSize(self, &a, 0, nil, &n) == noErr, n >= 4 else { return [] }
         var vals = [UInt32](repeating: 0, count: Int(n) / 4); return AudioObjectGetPropertyData(self, &a, 0, nil, &n, &vals) == noErr ? Array(vals.prefix(Int(n) / 4)) : []
     }
-    fileprivate func channels(_ scope: UInt32) -> Int {
+    func channels(_ scope: UInt32) -> Int {
         var a = address(kAudioDevicePropertyStreamConfiguration, scope), n: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(self, &a, 0, nil, &n) == noErr, n >= UInt32(MemoryLayout<AudioBufferList>.size) else { return 0 }
         let info = UnsafeMutableRawPointer.allocate(byteCount: Int(n), alignment: 16); defer { info.deallocate() }
         guard AudioObjectGetPropertyData(self, &a, 0, nil, &n, info) == noErr else { return 0 }
         return UnsafeMutableAudioBufferListPointer(info.assumingMemoryBound(to: AudioBufferList.self)).reduce(0) { $0 + Int($1.mNumberChannels) }
     }
-    fileprivate var rate: Int { Int(self.get(kAudioDevicePropertyNominalSampleRate, fallback: 0.0).rounded()) }
-    fileprivate var isAlive: Bool { self.get(kAudioDevicePropertyDeviceIsAlive, fallback: UInt32(1)) != 0 }
+    var rate: Int { Int(self.get(kAudioDevicePropertyNominalSampleRate, fallback: 0.0).rounded()) }
+    var isAlive: Bool { self.get(kAudioDevicePropertyDeviceIsAlive, fallback: UInt32(1)) != 0 }
 }
 
 public struct AudioPort: Hashable, Identifiable, Sendable {
@@ -32,6 +32,9 @@ public struct AudioPort: Hashable, Identifiable, Sendable {
     public static let legacyFeed = "de.sakros.ena.feed", mic = "de.sakros.ena.mic", mix = "system", systemDefault = "default"
     /// Mixers that tap apps with mutedWhenTapped and play a processed copy. A global tap still hears the muted original, so it would carry every sound twice.
     static let replayingMixers = ["de.sakros.EasyVolume"]
+    static func isPublicDevice(_ uid: String) -> Bool {
+        uid != legacyFeed && uid != ENAOutputUID && uid != ENAReaderUID && !uid.hasPrefix("ena.tap.")
+    }
     public var isTap: Bool { id == Self.mix || id.hasPrefix("app:") }
     public var isMic: Bool { id == Self.mic }
     public var bundleID: String? { id.hasPrefix("app:") ? String(id.dropFirst(4)) : nil }
@@ -46,7 +49,7 @@ public struct Catalog: Equatable, Sendable {
     public static func read(appNames: [String: String]) -> Catalog {
         var c = Catalog(), micDevice: AudioDeviceID?
         for dev in system.ids(kAudioHardwarePropertyDevices) {
-            guard let uid = dev.string(kAudioDevicePropertyDeviceUID), uid != AudioPort.legacyFeed, !uid.hasPrefix("ena.tap."), let name = dev.string(kAudioObjectPropertyName), case let hz = dev.rate, hz > 0 else { continue }
+            guard let uid = dev.string(kAudioDevicePropertyDeviceUID), AudioPort.isPublicDevice(uid), let name = dev.string(kAudioObjectPropertyName), case let hz = dev.rate, hz > 0 else { continue }
             if uid == AudioPort.mic { micDevice = dev; continue }
             let i = dev.channels(kAudioObjectPropertyScopeInput), o = dev.channels(kAudioObjectPropertyScopeOutput)
             if i >= 1 { c.inputs.append(AudioPort(id: uid, name: name, channels: i, rate: hz, object: dev)) }
@@ -54,7 +57,7 @@ public struct Catalog: Equatable, Sendable {
         }
         let byName = { (a: AudioPort, b: AudioPort) in a.name.localizedStandardCompare(b.name) == .orderedAscending }
         c.inputs.sort(by: byName); c.outputs.sort(by: byName)
-        let output = system.get(kAudioHardwarePropertyDefaultOutputDevice, fallback: AudioDeviceID(0)), rate = output.rate
+        let output = SystemOutput.realDefault(mic: micDevice), rate = output.rate
         if let port = c.outputs.first(where: { $0.object == output }) { c.outputs.insert(AudioPort(id: AudioPort.systemDefault, name: port.name, channels: 2, rate: rate, object: output), at: 0) }
         c.inputs.insert(AudioPort(id: AudioPort.mix, name: L("System audio"), channels: 2, rate: rate, object: output), at: 0)
         let own = Bundle.main.bundleIdentifier; var seen = Set<String>()
@@ -162,11 +165,12 @@ final class AudioIO {
 final class Capture {
     private let io: AudioIO; let source: OpaquePointer; let rate: Int
     init(_ engine: OpaquePointer, stream: Int, port: AudioPort, route: SendRoute, mode: Mode, onDisconnect: @escaping () -> Void) throws {
-        let left = port.isTap ? 0 : route.left, right = port.isTap ? 1 : (port.channels == 1 ? 0 : route.right)
+        let stereo = port.isTap || port.id == ENAReaderUID
+        let left = stereo ? 0 : route.left, right = stereo ? 1 : (port.channels == 1 ? 0 : route.right)
         guard (0..<max(port.channels, 2)).contains(left), port.isTap || (left < port.channels && right < port.channels) else { throw Issue(L("Choose channels that %@ has.", port.name)) }
         io = try AudioIO(port: port, mute: route.mute && port.isTap, onDisconnect: onDisconnect); rate = io.rate
         guard let s = ena_source_create(engine, Int32(stream), Double(rate)) else { io.stop(); throw Issue(L("%@ needs a sample rate from 8 to 192 kHz.", port.name)) }
-        source = s; io.setBlock(Int(ena_mode_block(mode.engine, Double(rate)))); let latency = io.latency(input: true), tap = port.isTap
+        source = s; io.setBlock(port.id == ENAReaderUID ? SystemOutput.block : Int(ena_mode_block(mode.engine, Double(rate)))); let latency = io.latency(input: true), tap = port.isTap
         do { try io.run(input: true) { _, input, time, output, _ in silence(output); captureAudio(s, input, Int32(left), Int32(right), tap, time.pointee.mHostTime, latency) } }
         catch { io.stop(); ena_source_destroy(s); throw error }
     }

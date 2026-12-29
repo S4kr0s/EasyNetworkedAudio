@@ -75,10 +75,23 @@ average 50 to 200, about 100 clicks per run, two runs each). There were no gaps.
 
 ## Limits
 
-- **System audio on macOS 15.** In a virtual machine with macOS 15.8, the tap that captures system audio reported a
-  fixed buffer of 1024 frames and delivered sound about 50 ms later, whatever we asked for. On macOS 27 it takes 1 ms.
-  Everything else took 4.7 ms on the same virtual machine, from an input to an app listening to Easy Network Mic. We
-  had no real Mac with macOS 15 to check.
+- **System audio on macOS 15.** Two *Fastest* profiles in one macOS 15.7.7 VM, 48 kHz. All times below
+  are median / p95 / maximum in milliseconds. From device departure to the capture callback the process tap took
+  53.48 / 53.54 / 54.19 (noise correlation, first frame of each block). With driver build 4, clicks played to the
+  temporary default output reached the hidden input callback in 1.34 / 2.47 / 2.64 (618 detections in five runs,
+  128-frame input). Use the `callback` lines of `--bench-listen de.sakros.ena.reader` for that measurement.
+  Per-app capture, older or missing drivers and denied Microphone access still use the tap.
+
+  End to end into Easy Network Mic the original app took 56.91 / 57.15 / 57.21 (92 clicks). The new path took
+  7.36 / 8.78 / 9.86 in its best 23-second run (91 clicks), but **did not stay under 10 ms**. Across nine runs
+  we detected only 828 clicks in 257 seconds at four clicks per second, with 9.28 / 67.77 / 73.25 for those detected.
+  Even without a sender, 502 and 2,599 of 3,000 individual writes to the mic exceeded their 1 ms budget in two trials.
+
+  Over 620 seconds of 997 Hz on the left and deterministic noise on the right, with two CPU workers for the last
+  320 seconds, the reader saw 38 jumps and 3,620 silent frames (75 ms). All other stereo pairs matched the source
+  exactly. The player skipped 17 times and the reader 30 times. In a simultaneous 90-second test under load, the
+  hidden input had seven disturbances (75 ms), all at recorder skips, and the mic had 78.08 seconds affected.
+  We have no measurements from physical macOS 15 hardware.
 - **Windows.** The first measurements between a busy Windows 11 PC and a MacBook gave 63 ms from the Mac to the PC and
   74 ms the other way in *Fastest*. Windows needs about 35 ms of that to record its own output, whatever we ask for, and
   part of the rest belongs to the test itself. Real speakers on Windows were not measured.

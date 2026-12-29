@@ -108,4 +108,45 @@ int main() {
     assert(send() == noErr);
     puts("PASS 19200 frames in 1 ms blocks, old 256-frame property still works");
     puts("PASS 51200 exact stereo frames, two mic clients, one input, zero outputs, stale data silent");
+    // A renewable lease adds a separate stereo output and hidden reader.
+    addr.mSelector = ENAOutputProperty;
+    auto renew = [&] {
+        CFStringRef uid = CFSTR("test.speakers");
+        assert(input->SetPropertyData(id, 1, &addr, 0, nullptr, sizeof uid, &uid) == noErr);
+        CFStringRef real = nullptr; UInt32 size = sizeof real;
+        assert(input->GetPropertyData(id, 1, &addr, 0, nullptr, size, &size, &real) == noErr);
+        assert(real && CFEqual(real, uid)); CFRelease(real);
+    };
+    renew();
+    for (int i = 0; i < 100 && plugin->GetDeviceCount() != 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    auto out = plugin->GetDeviceByID(plugin->GetDeviceIDByUID(ENAOutputUID));
+    auto reader = plugin->GetDeviceByID(plugin->GetDeviceIDByUID(ENAReaderUID));
+    assert(out && reader && !out->GetIsHidden() && reader->GetIsHidden());
+    assert(!reader->GetCanBeDefaultDevice() && out->GetCanBeDefaultDevice());
+    assert(!out->GetStreamCount(aspl::Direction::Input) && !reader->GetStreamCount(aspl::Direction::Output));
+    auto speaker = out->GetStreamByIndex(aspl::Direction::Output, 0);
+    auto hidden = reader->GetStreamByIndex(aspl::Direction::Input, 0);
+    assert(speaker && hidden && speaker->GetPhysicalFormat().mBytesPerFrame == 8 && hidden->GetPhysicalFormat().mBytesPerFrame == 8);
+    out->GetVolumeControlByIndex(kAudioObjectPropertyScopeOutput, 0)->SetScalarValue(0.25f);
+    out->GetMuteControlByIndex(kAudioObjectPropertyScopeOutput, 0)->SetIsMuted(true);
+    cycle.mOutputTime.mSampleTime = kRing - 8;
+    assert(out->DoIOOperation(out->GetID(), speaker->GetID(), 1, kAudioServerPlugInIOOperationWriteMix, 48, &cycle, block.samples, nullptr) == noErr);
+    auto readMix = [&](int64_t first) {
+        cycle.mInputTime.mSampleTime = first;
+        captured.fill(1);
+        assert(reader->DoIOOperation(reader->GetID(), hidden->GetID(), 1, kAudioServerPlugInIOOperationReadInput,
+                                     ENAMicMaxFrames, &cycle, captured.data(), nullptr) == noErr);
+    };
+    readMix(kRing - 10);
+    for (int i = 0; i < captured.size(); ++i) assert(captured[i] == (i >= 4 && i < 100 ? block.samples[i - 4] : 0));
+    readMix(2 * kRing - 10);
+    expectSilence();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+    renew();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    assert(plugin->GetDeviceCount() == 3 && plugin->GetDeviceIDByUID(ENAOutputUID) == out->GetID());
+    for (int i = 0; i < 150 && plugin->GetDeviceCount() != 1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(plugin->GetDeviceCount() == 1 && plugin->GetDeviceByIndex(0) == input);
+    assert(!input->GetStreamCount(aspl::Direction::Output));
+    puts("PASS lease renews and expires, hidden reader carries the original mix across wrap even when muted");
 }
