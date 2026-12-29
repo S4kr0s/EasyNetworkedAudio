@@ -50,6 +50,25 @@ TEST(heard_times_are_smooth_and_jump_only_when_the_device_skips) {
     }
     CHECK(biggest < 0.06 * ms, biggest / ms); CHECK(jump > 17 * ms && jump < 23 * ms, jump / ms); return {};
 }
+TEST(blocks_are_handed_over_just_in_time) {
+    constexpr int64_t ms = 1'000'000, block = 10 * ms; Handover h(block, 1'500'000); int64_t t = 1000 * ms, at = 0;
+    for (int i = 0; i < 100; ++i, t += block) { at = h.asked(t + (i % 7 == 3 ? 400'000 : 0)); CHECK(std::llabs(at - (t + block - h.spare())) < 20'000 || i < 1, double(at - t) / ms); h.wrote(at + 200'000); }
+    CHECK(h.spare() == 1'500'000 && !h.cushion(), double(h.spare()) / ms);
+    h.asked(t); h.wrote(h.asked(t) + 3 * ms); h.missed(t + block); t += block; CHECK(h.spare() == 3'800'000, double(h.spare()) / ms); // woken 3 ms late: keep more in hand
+    for (int i = 0; i < 13000; ++i, t += block) h.wrote(h.asked(t));
+    CHECK(h.spare() == 1'500'000, double(h.spare()) / ms); // and forget it after two minutes
+    for (int i = 0; i < 40; ++i) { t += block; h.missed(t); }
+    CHECK(h.spare() == 2 * block && h.cushion() == block, double(h.spare()) / ms); at = h.asked(t); CHECK(at == t, double(at - t) / ms); return {};
+}
+TEST(marks_of_a_driver_are_no_sound) {
+    std::vector<float> x(2 * 4800); for (size_t i = 0; i < 4800; ++i) x[2 * i] = x[2 * i + 1] = float(std::sin(double(i) * 0.05)); CHECK(!loneSpikes(x.data(), 4800, 2), 0); // loud, but music
+    for (size_t i = 703; i < 4800; i += 1440) x[2 * i] = x[2 * i] > 0 ? -1.f : 1.f; const int n = loneSpikes(x.data(), 4800, 2); CHECK(n == 3, n); return {};
+}
+TEST(a_block_that_came_too_late_is_noticed) {
+    HeardClock c; constexpr int64_t block = 2'900'000; int found = 0;
+    for (int i = 1; i < 1000; ++i) found += c.report(int64_t(1e12) + i * block, int64_t(1e12) + (i % 5) * 60'000 + (i > 500 ? block : 0), block);
+    CHECK(found == 1, found); return {};
+}
 TEST(damaged_text_is_refused_or_read_as_defaults) {
     for (const char *t : {"", "{", "[1,", "{\"a\":}", "\"\\u12", "{} x", "nul", "{\"a\" 1}"}) CHECK(!Json::parse(t), 0);
     CHECK(!Json::parse(std::string(100000, '[')), 0); const Settings s = Settings::read(*Json::parse(R"({"port":"x","peers":[{"key":"AAAA"}],"sends":[{"id":99}],"mode":7,"computer":"zz"})"));

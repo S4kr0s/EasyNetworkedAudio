@@ -6,9 +6,11 @@
 #include <audioclientactivationparams.h>
 #include <audiopolicy.h>
 #include <cstring>
+#include <endpointvolume.h>
 #include <map>
 #include <mmdeviceapi.h>
 #include <mutex>
+#include <set>
 #include <tlhelp32.h>
 #include <wrl/implements.h>
 #include <functiondiscoverykeys_devpkey.h> // needs mmdeviceapi.h before it
@@ -128,7 +130,7 @@ std::wstring describe(DWORD process) { // the name a program gives itself, such 
 // Which programs have opened a sound stream. An app stays listed until it ends, so a pause does not make it vanish.
 class Apps {
   public:
-    void read(const std::vector<ComPtr<IMMDevice>> &devices, std::vector<Port> &out) {
+    void read(const std::vector<ComPtr<IMMDevice>> &devices, std::vector<Port> &out, std::set<std::wstring> &busy) {
         std::map<DWORD, bool> playing; std::map<std::wstring, ComPtr<IAudioSessionManager2>> kept;
         for (auto &d : devices) {
             wchar_t *raw = nullptr; if (FAILED(d->GetId(&raw))) continue; const std::wstring id = raw; CoTaskMemFree(raw);
@@ -137,7 +139,7 @@ class Apps {
             for (int i = 0; i < count; ++i) {
                 ComPtr<IAudioSessionControl> session; ComPtr<IAudioSessionControl2> more; AudioSessionState state{}; DWORD process = 0;
                 if (FAILED(sessions->GetSession(i, &session)) || FAILED(session.As(&more)) || more->IsSystemSoundsSession() == S_OK || FAILED(session->GetState(&state)) || state == AudioSessionStateExpired) continue;
-                if (SUCCEEDED(more->GetProcessId(&process)) && process && process != GetCurrentProcessId()) playing[process] |= state == AudioSessionStateActive;
+                if (SUCCEEDED(more->GetProcessId(&process)) && process && process != GetCurrentProcessId()) { playing[process] |= state == AudioSessionStateActive; if (state == AudioSessionStateActive) busy.insert(id); }
             }
         }
         managers = std::move(kept);
@@ -200,14 +202,27 @@ void readDevices(IMMDeviceEnumerator *all, EDataFlow flow, std::vector<Port> &ou
     }
     std::sort(out.begin(), out.end(), lessByName);
 }
-Catalog readCatalog(IMMDeviceEnumerator *all, Apps &apps) {
+// The volume of an output that has no volume control of its own: Windows then turns the sound down before anybody gets it. 1 for all others.
+float softVolume(IAudioEndpointVolume *v, bool &silent) {
+    DWORD hardware = 0; BOOL muted = FALSE; float level = 0; silent = false; if (FAILED(v->QueryHardwareSupport(&hardware))) return 1;
+    if (!(hardware & ENDPOINT_HARDWARE_SUPPORT_MUTE) && SUCCEEDED(v->GetMute(&muted)) && muted) silent = true;
+    if (hardware & ENDPOINT_HARDWARE_SUPPORT_VOLUME || FAILED(v->GetMasterVolumeLevel(&level))) return 1;
+    if (level < -90) silent = true;
+    return std::pow(10.f, level / 20);
+}
+bool plays(IMMDevice *d) { ComPtr<IAudioEndpointVolume> v; bool silent = false; if (SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &v))) softVolume(v.Get(), silent); return !silent; }
+
+Catalog readCatalog(IMMDeviceEnumerator *all, Apps &apps, int64_t &elsewhere) {
     Catalog c; std::vector<ComPtr<IMMDevice>> outputs; std::vector<Port> running; readDevices(all, eCapture, c.inputs, nullptr); readDevices(all, eRender, c.outputs, &outputs);
     Port system; system.id = kSystemAudio; system.name = "System audio"; system.kind = "system"; system.rate = kProcessRate; ComPtr<IMMDevice> main; wchar_t *id = nullptr;
     if (SUCCEEDED(all->GetDefaultAudioEndpoint(eRender, eConsole, &main)) && SUCCEEDED(main->GetId(&id))) {
         const std::wstring found = id; CoTaskMemFree(id); const auto p = std::find_if(c.outputs.begin(), c.outputs.end(), [&](auto &o) { return o.device == found; });
-        if (p != c.outputs.end()) { Port d = *p; d.id = kDefaultOutput; d.kind = "default"; if (hearsEverything) { system.device = d.device; system.rate = d.rate; } c.outputs.insert(c.outputs.begin(), d); }
+        if (p != c.outputs.end()) { Port d = *p; d.id = kDefaultOutput; d.kind = "default"; system.device = d.device; if (hearsEverything) system.rate = d.rate; c.outputs.insert(c.outputs.begin(), d); }
     }
-    c.inputs.insert(c.inputs.begin(), system); apps.read(outputs, running); std::sort(running.begin(), running.end(), lessByName); c.inputs.insert(c.inputs.end(), running.begin(), running.end()); return c;
+    // Sound on a second output would be missing from what the first one plays. Then all of it is collected the slow way, until that has been over for a while.
+    std::set<std::wstring> busy; apps.read(outputs, running, busy); busy.erase(system.device); if (!busy.empty()) elsewhere = now();
+    system.direct = !hearsEverything && !system.device.empty() && (!elsewhere || now() - elsewhere > 30'000'000'000) && plays(main.Get());
+    c.inputs.insert(c.inputs.begin(), system); std::sort(running.begin(), running.end(), lessByName); c.inputs.insert(c.inputs.end(), running.begin(), running.end()); return c;
 }
 
 } // namespace
@@ -217,12 +232,12 @@ Watcher::Watcher(std::function<void(Catalog)> f) : onChange(std::move(f)), chang
 }
 Watcher::~Watcher() { SetEvent(stopping); thread.join(); CloseHandle(changed); CloseHandle(stopping); }
 void Watcher::run() {
-    const Com com; ComPtr<IMMDeviceEnumerator> all; const auto notifier = Make<Notifier>(changed); Apps apps; Catalog last; bool first = true;
+    const Com com; ComPtr<IMMDeviceEnumerator> all; const auto notifier = Make<Notifier>(changed); Apps apps; Catalog last; bool first = true; int64_t elsewhere = 0;
     const HANDLE events[] = {stopping, changed};
     while (WaitForMultipleObjects(2, events, FALSE, 2000) != WAIT_OBJECT_0) { // new apps are not announced, so look every two seconds
         if (!first && WaitForSingleObject(stopping, 30) == WAIT_OBJECT_0) break; // changes come in bursts
         if (!all) { try { all = enumerator(); all->RegisterEndpointNotificationCallback(notifier.Get()); } catch (const Issue &) { continue; } }
-        Catalog now = readCatalog(all.Get(), apps); if (first || now != last) { first = false; last = now; onChange(std::move(now)); }
+        Catalog now = readCatalog(all.Get(), apps, elsewhere); if (first || now != last) { first = false; last = now; onChange(std::move(now)); }
     }
     if (all) all->UnregisterEndpointNotificationCallback(notifier.Get());
 }
@@ -243,9 +258,86 @@ bool Stream::wait(DWORD milliseconds, HRESULT &result) {
     result = S_OK; return true;
 }
 
+namespace {
+// Our playbacks, for the capture that has to take them out again. Slots are used again but never freed, so the audio threads need no lock.
+struct Slot { OwnSound sound; std::atomic<uint64_t> output{0}; bool used = false; int64_t freed = 0; };
+constexpr int kSlots = ENA_MAX_PEERS * ENA_MAX_STREAMS; std::atomic<Slot *> slots[kSlots]; std::mutex slotLock;
+uint64_t outputKey(const std::wstring &device) { return std::hash<std::wstring>{}(device) | 1; }
+OwnSound *takeSlot(const std::wstring &device) {
+    std::lock_guard hold(slotLock);
+    for (auto &s : slots) { Slot *p = s.load(); if (p && (p->used || now() - p->freed < 1'000'000'000)) continue; if (!p) p = new Slot; /* a slot rests until its last frames have been played */ p->used = true; p->sound.begin(); p->output = outputKey(device); s = p; return &p->sound; }
+    return nullptr;
+}
+void giveBack(OwnSound *own) { std::lock_guard hold(slotLock); for (auto &s : slots) if (Slot *p = s.load(); p && &p->sound == own) { p->used = false; p->freed = now(); } }
+
+std::mutex knownLock; std::map<std::wstring, bool> inTime; std::set<std::wstring> changing; // what we learned about outputs since the start
+
+struct VolumeWatch : RuntimeClass<RuntimeClassFlags<ClassicCom>, IAudioEndpointVolumeCallback> {
+    IAudioEndpointVolume *volume; Slider slider; explicit VolumeWatch(IAudioEndpointVolume *v) : volume(v), slider(level(v)) {}
+    STDMETHOD(OnNotify)(AUDIO_VOLUME_NOTIFICATION_DATA *) override { slider.set(level(volume), now()); return S_OK; } // unregistered before `volume` goes
+    static float level(IAudioEndpointVolume *v) { bool silent; return softVolume(v, silent); }
+};
+struct SessionWatch : RuntimeClass<RuntimeClassFlags<ClassicCom>, IAudioSessionEvents> {
+    OwnSound *own; explicit SessionWatch(OwnSound *o) : own(o) {}
+    STDMETHOD(OnSimpleVolumeChanged)(float volume, BOOL mute, LPCGUID) override { own->gain = mute ? 0 : volume; return S_OK; }
+    STDMETHOD(OnDisplayNameChanged)(LPCWSTR, LPCGUID) override { return S_OK; }
+    STDMETHOD(OnIconPathChanged)(LPCWSTR, LPCGUID) override { return S_OK; }
+    STDMETHOD(OnChannelVolumeChanged)(DWORD, float[], DWORD, LPCGUID) override { return S_OK; }
+    STDMETHOD(OnGroupingParamChanged)(LPCGUID, LPCGUID) override { return S_OK; }
+    STDMETHOD(OnStateChanged)(AudioSessionState) override { return S_OK; }
+    STDMETHOD(OnSessionDisconnected)(AudioSessionDisconnectReason) override { return S_OK; }
+};
+
+// Some virtual outputs (Voicemeeter, cables) hand over what they play only 100 ms later. The time stamps tell: an ordinary output
+// gives us its sound before it is heard, those give it afterwards. Oculus' virtual headphones do too, and mark every 30 ms with one
+// sample at full level that nobody played.
+bool handsOverInTime(const std::wstring &device) {
+    ComPtr<IAudioClient> client; ComPtr<IAudioCaptureClient> capture; Format format(nullptr, CoTaskMemFree); openShared(device, ENA_FASTEST, AUDCLNT_STREAMFLAGS_LOOPBACK, client, format);
+    const Handle ready(CreateEventW(nullptr, FALSE, FALSE, nullptr)); check(client->SetEventHandle(ready.raw)); check(client->GetService(IID_PPV_ARGS(&capture))); check(client->Start());
+    int before = 0, after = 0, marks = 0; const int channels = format->nChannels; const int64_t end = now() + 500'000'000;
+    while (before + after < 12 && now() < end) {
+        WaitForSingleObject(ready.raw, 50); BYTE *data = nullptr; UINT32 frames = 0; DWORD flags = 0; UINT64 position = 0, stamp = 0;
+        while (capture->GetBuffer(&data, &frames, &flags, &position, &stamp) == S_OK) { if (!(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)) ++(int64_t(stamp) * 100 > now() ? before : after); if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) marks += loneSpikes(reinterpret_cast<const float *>(data), int(frames), channels); capture->ReleaseBuffer(frames); }
+    }
+    client->Stop(); return before > 3 * after && marks < 2;
+}
+} // namespace
+
+bool outputChangesSound(const std::wstring &device) { std::lock_guard hold(knownLock); return changing.count(device) > 0; }
+
+Pace::Pace(const Port &port, ena_mode mode) {
+    Format format(nullptr, CoTaskMemFree); period = openShared(port.device, mode, 0, client, format); check(client->GetService(IID_PPV_ARGS(&render)));
+    start("ena.pace", [this] {
+        BYTE *data = nullptr; UINT32 buffer = 0, waiting = 0; HRESULT r = client->GetBufferSize(&buffer); if (FAILED(r)) return r;
+        const UINT32 full = std::min(2 * period, buffer); if (SUCCEEDED(render->GetBuffer(period, &data))) render->ReleaseBuffer(period, AUDCLNT_BUFFERFLAGS_SILENT);
+        r = client->Start(); if (FAILED(r)) return r;
+        while (wait(2000, r)) {
+            if (r == S_FALSE) return AUDCLNT_E_DEVICE_INVALIDATED;
+            r = client->GetCurrentPadding(&waiting); if (FAILED(r)) return r; if (waiting >= full) continue;
+            r = render->GetBuffer(full - waiting, &data); if (FAILED(r)) return r; r = render->ReleaseBuffer(full - waiting, AUDCLNT_BUFFERFLAGS_SILENT); if (FAILED(r)) return r;
+        }
+        return r;
+    });
+}
+Pace::~Pace() { stop(); }
+
+// False: this output cannot be heard in time, use the slow way.
+bool Capture::openDirect(const Port &port, ena_mode mode) {
+    try {
+        std::optional<bool> known; { std::lock_guard hold(knownLock); if (auto k = inTime.find(port.device); k != inTime.end()) known = k->second; } if (known == false) return false;
+        pace = std::make_unique<Pace>(port, mode);
+        if (!known) { known = handsOverInTime(port.device); std::lock_guard hold(knownLock); inTime[port.device] = *known; if (!*known) { pace.reset(); return false; } }
+        ComPtr<IMMDevice> d; check(enumerator()->GetDevice(port.device.c_str(), &d)); check(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &hook.volume));
+        auto watch = Make<VolumeWatch>(hook.volume.Get()); check(hook.volume->RegisterControlChangeNotify(watch.Get())); hook.watch = watch; hook.slider = &watch->slider;
+        Format format(nullptr, CoTaskMemFree); openShared(port.device, mode, AUDCLNT_STREAMFLAGS_LOOPBACK, client, format); rate = int(format->nSamplesPerSec); channels = format->nChannels; if (channels != 2) check(AUDCLNT_E_UNSUPPORTED_FORMAT); // more need mixing down, which process loopback does
+        device = port.device; output = outputKey(device); removers.assign(kSlots, Remover(rate)); return direct = true;
+    } catch (const Issue &) { hook.release(); pace.reset(); client.Reset(); return false; }
+}
+
 Capture::Capture(ena_engine *engine, const Port &port, const SendRoute &route, ena_mode mode) {
     const bool system = port.kind == "system", app = port.kind == "app"; Format format(nullptr, CoTaskMemFree);
-    if (app) { check(openProcesses(port.process, false, client)); rate = kProcessRate; }
+    if (system && port.direct && openDirect(port, mode)) {}
+    else if (app) { check(openProcesses(port.process, false, client)); rate = kProcessRate; }
     else if (system && !hearsEverything) {
         const HRESULT r = openProcesses(GetCurrentProcessId(), true, client); rate = kProcessRate;
         if (SUCCEEDED(r)) refused = 0;
@@ -263,14 +355,25 @@ Capture::Capture(ena_engine *engine, const Port &port, const SendRoute &route, e
     source = ena_source_create(engine, route.id, rate); if (!source) throw Issue{"This device needs a sample rate from 8 to 192 kHz."};
     try { start("ena.capture", [this] { return run(); }); } catch (...) { ena_source_destroy(source); throw; }
 }
+void Capture::VolumeHook::release() { if (volume && watch) volume->UnregisterControlChangeNotify(watch.Get()); watch.Reset(); volume.Reset(); slider = nullptr; }
+Capture::VolumeHook::~VolumeHook() { release(); }
 Capture::~Capture() { stop(); ena_source_destroy(source); }
 
-// Windows stamps loopback packets 33 to 41 ms after the mixer made them, on every device tried (Realtek, VB-CABLE, Voicemeeter, Oculus; Windows 10 and 11).
+void Capture::removeOwn(float *stereo, int frames, int64_t heard) {
+    for (int i = 0; i < kSlots; ++i) {
+        const Slot *s = slots[i].load(std::memory_order_acquire); if (!s) return; // they fill up in order
+        if (s->output != output) continue;
+        removers[size_t(i)].remove(s->sound, stereo, frames, heard, room);
+        if (removers[size_t(i)].hopeless()) { changed = true; return; }
+    }
+}
+
+// Windows stamps process loopback packets 33 to 41 ms after the mixer made them, on every device tried (Realtek, VB-CABLE, Voicemeeter, Oculus; Windows 10 and 11).
 constexpr int64_t kLoopbackDelay = 35'000'000;
 
 HRESULT Capture::run() {
-    static const float quiet[512] = {}; Timeline line(rate); HRESULT r = client->Start(); if (FAILED(r)) return r;
-    const int64_t delay = loopback ? kLoopbackDelay : 0; // only shown to the user; the packets themselves keep their pace
+    static const float quiet[512] = {}; Timeline line(rate); float mine[2 * Remover::kBlock]; HRESULT r = client->Start(); if (FAILED(r)) return r;
+    const int64_t delay = loopback && !direct ? kLoopbackDelay : 0; // only shown to the user; the packets themselves keep their pace
     auto silence = [&](int frames, int64_t time) { for (int n; frames > 0; frames -= n, time += int64_t(n * 1e9 / rate)) { n = std::min(frames, 512); ena_source_write(source, quiet, quiet, 1, n, time - delay); } };
     constexpr int64_t kBehind = 25'000'000; // endpoint loopback packets are up to 20 ms old when they come
     while (wait(pauses ? 10 : 2000, r)) {
@@ -281,10 +384,20 @@ HRESULT Capture::run() {
             if (missing > 0) silence(missing, from);
             if (missing < 0) { capture->ReleaseBuffer(frames); return AUDCLNT_E_RESOURCES_INVALIDATED; } // the computer slept or hung: a new stream starts clean
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) silence(int(frames), time);
+            else if (direct) {
+                // Stamped with when it will be heard here. We have it before that, and the other computer may be faster: so what counts is when the mixer made it.
+                const auto *x = reinterpret_cast<const float *>(data); float peak = 0; for (int i = 0; i < int(frames) * channels; ++i) peak = std::max(peak, std::fabs(x[i])); const float volumeUndone = hook.slider->undo(peak, now()); const int64_t mixed = std::min(time, now() - int64_t(frames * 1e9 / rate));
+                for (int done = 0, n; done < int(frames); done += n) {
+                    n = std::min(int(frames) - done, Remover::kBlock); for (int i = 0; i < n; ++i) { mine[2 * i] = x[(done + i) * channels + left] * volumeUndone; mine[2 * i + 1] = x[(done + i) * channels + right] * volumeUndone; }
+                    removeOwn(mine, n, time + int64_t(done * 1e9 / rate)); ena_source_write(source, mine, mine + 1, 2, n, mixed + int64_t(done * 1e9 / rate));
+                }
+                if (changed) { capture->ReleaseBuffer(frames); std::lock_guard hold(knownLock); changing.insert(device); return AUDCLNT_E_RESOURCES_INVALIDATED; }
+            }
             else { const auto *x = reinterpret_cast<const float *>(data); ena_source_write(source, x + left, x + right, channels, int(frames), time - delay); }
             capture->ReleaseBuffer(frames);
         }
         if (FAILED(r)) return r;
+        if (pace && pace->lost()) return AUDCLNT_E_DEVICE_INVALIDATED;
     }
     return r;
 }
@@ -293,28 +406,37 @@ Playback::Playback(ena_engine *engine, uint64_t peer, int stream, const Port &po
     Format format(nullptr, CoTaskMemFree); period = openShared(port.device, mode, 0, client, format); rate = int(format->nSamplesPerSec); channels = format->nChannels; first = pair >= 0 && pair + 1 < channels ? pair : 0;
     if (channels < 2) throw Issue{"This output has only one channel."};
     check(client->GetBufferSize(&buffer)); check(client->GetService(IID_PPV_ARGS(&render))); check(client->GetService(IID_PPV_ARGS(&clock)));
-    cushion = UINT32(rate * (mode == ENA_FASTEST ? 0 : mode == ENA_BALANCED ? 0.002 : 0.008));
+    spare = mode == ENA_FASTEST ? 2'500'000 : mode == ENA_BALANCED ? 5'000'000 : 8'000'000 + int64_t(period * 1e9 / rate);
     sink = ena_sink_create(engine, peer, stream, rate, mode); if (!sink) throw Issue{"This output is not ready."};
-    try { start("ena.playback", [this] { return run(); }); } catch (...) { ena_sink_destroy(sink); throw; }
+    if (first == 0) own = takeSlot(port.device); // only the first two channels are ever captured
+    if (own) {
+        ComPtr<ISimpleAudioVolume> volume; float level = 1; BOOL mute = FALSE; const auto watch = Make<SessionWatch>(own); sessionWatch = watch;
+        if (SUCCEEDED(client->GetService(IID_PPV_ARGS(&session)))) session->RegisterAudioSessionNotification(watch.Get());
+        if (SUCCEEDED(client->GetService(IID_PPV_ARGS(&volume))) && SUCCEEDED(volume->GetMasterVolume(&level)) && SUCCEEDED(volume->GetMute(&mute))) own->gain = mute ? 0 : level;
+    }
+    try { start("ena.playback", [this] { return run(); }); } catch (...) { release(); throw; }
 }
-Playback::~Playback() { stop(); ena_sink_destroy(sink); }
+Playback::~Playback() { stop(); release(); }
+void Playback::release() { if (session && sessionWatch) session->UnregisterAudioSessionNotification(sessionWatch.Get()); if (own) { UINT32 waiting = 0; client->GetCurrentPadding(&waiting); own->finish(waiting); giveBack(own); own = nullptr; } ena_sink_destroy(sink); }
 
 HRESULT Playback::run() {
     BYTE *data = nullptr; UINT64 frequency = 0, written = 0; HRESULT r = clock->GetFrequency(&frequency); if (FAILED(r) || !frequency) return FAILED(r) ? r : E_FAIL;
     const UINT32 begin = std::min(period, buffer); r = render->GetBuffer(begin, &data); if (FAILED(r)) return r;
-    render->ReleaseBuffer(begin, AUDCLNT_BUFFERFLAGS_SILENT); written = begin; r = client->Start(); if (FAILED(r)) return r;
-    HeardClock device; int64_t woke = 0; int late = 0; const int64_t block = int64_t(period * 1e9 / rate);
+    render->ReleaseBuffer(begin, AUDCLNT_BUFFERFLAGS_SILENT); written = begin; if (own) own->write(nullptr, nullptr, 0, int(begin)); r = client->Start(); if (FAILED(r)) return r;
+    HeardClock device; const int64_t block = int64_t(period * 1e9 / rate); Handover handover(block, spare); const Handle timer{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)};
     while (wait(2000, r)) {
         if (r == S_FALSE) return AUDCLNT_E_DEVICE_INVALIDATED;
-        const int64_t t = now(); if (woke && cushion < period && t - woke > block * 9 / 5 && ++late % 4 == 0) cushion = std::min(cushion + period / 4, period); woke = t; // this computer wakes us late: keep more in the device
+        int64_t t = now(); const int64_t early = handover.asked(t) - t;
+        if (LARGE_INTEGER pause; timer.raw && early > 1'000'000) { pause.QuadPart = -early / 100; if (SetWaitableTimer(timer.raw, &pause, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer.raw, 20); t = now(); }
+        handover.wrote(t);
         UINT32 padding = 0; r = client->GetCurrentPadding(&padding); if (FAILED(r)) return r;
-        const UINT32 full = std::min(period + cushion, buffer); if (padding >= full) continue;
+        const UINT32 full = std::min(period + UINT32(double(handover.cushion()) * rate / 1e9), buffer); if (padding >= full) continue;
         UINT64 position = 0, stamp = 0; int64_t heard = t + int64_t(padding * 1e9 / rate);
-        if (clock->GetPosition(&position, &stamp) == S_OK && position) device.report(t, int64_t(stamp) * 100 - int64_t(double(position) * 1e9 / double(frequency)));
-        if (device) heard = device.of(written, rate);
+        if (clock->GetPosition(&position, &stamp) == S_OK && position && device.report(t, int64_t(stamp) * 100 - int64_t(double(position) * 1e9 / double(frequency)), block)) { handover.missed(t); ++dry; }
+        if (device) { heard = device.of(written, rate); if (own) own->heard(device.of(0, rate)); }
         const UINT32 frames = full - padding; r = render->GetBuffer(frames, &data); if (FAILED(r)) return r;
         auto *x = reinterpret_cast<float *>(data); if (channels > 2) std::memset(x, 0, size_t(frames) * size_t(channels) * sizeof(float));
-        ena_sink_read(sink, x + first, x + first + 1, channels, int(frames), heard, false); r = render->ReleaseBuffer(frames, 0); if (FAILED(r)) return r; written += frames;
+        ena_sink_read(sink, x + first, x + first + 1, channels, int(frames), heard, false); if (own) own->write(x + first, x + first + 1, channels, int(frames)); r = render->ReleaseBuffer(frames, 0); if (FAILED(r)) return r; written += frames;
     }
     return r;
 }

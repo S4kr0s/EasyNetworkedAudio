@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0
+
+- **System audio from Windows without the wait.** What the PC plays comes out on the other computer about 37 ms sooner, practically at the same time as on the PC itself. How: docs/LATENCY.md.
+- **System audio from macOS 15 without the wait.** About 7 ms instead of 57 ms. It needs the new driver: Settings → Virtual microphone → Update. While you send system audio, macOS shows *EasyNetworkedAudio* as the output. Volume and mute keep working, and your own output is back when you stop.
+- Both need the whole system audio. Single apps still take about 50 ms there. The app takes the old way by itself wherever the new one is not possible, for example when sound plays on two outputs at once.
+- **Sound stays on the cable.** With cable and Wi-Fi connected at the same time, a few late packets on a busy computer could move the sound to Wi-Fi, where it stuttered. Wi-Fi is now only used when the cable is gone.
+- Windows plays received sound about 8 ms sooner on outputs that only work in 10 ms blocks, such as many from Realtek.
+
 ## 2.0.2
 
 - **No more clicks in stereo music when a packet is late.** The place to repeat is now searched for left and right separately. Before, a sound that is stronger on one side and reversed on the other could click.

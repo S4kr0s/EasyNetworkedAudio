@@ -19,7 +19,7 @@ static Lane lane(const AudioBufferList *list, int channel) {
 }
 static mach_timebase_info_data_t base;
 __attribute__((constructor)) static void readTimebase(void) { mach_timebase_info(&base); } // before any audio thread runs
-static int64_t nanoseconds(uint64_t host) {
+int64_t audioNanoseconds(uint64_t host) {
     return (int64_t)(host * base.numer / base.denom);
 }
 
@@ -29,11 +29,11 @@ void captureAudio(ena_source *source, const AudioBufferList *in, int left, int r
     if (!in) return;
     int offset = 0; if (lastStream) for (unsigned i = 1; i < in->mNumberBuffers; ++i) offset += (int)in->mBuffers[i - 1].mNumberChannels;
     const Lane l = lane(in, offset + left), r = lane(in, offset + right); if (!l.data || !r.data || l.stride != r.stride) return;
-    ena_source_write(source, l.data, r.data, l.stride, l.frames < r.frames ? l.frames : r.frames, nanoseconds(hostTime) - latency);
+    ena_source_write(source, l.data, r.data, l.stride, l.frames < r.frames ? l.frames : r.frames, audioNanoseconds(hostTime) - latency);
 }
 void playbackAudio(ena_sink *sink, AudioBufferList *out, int first, uint64_t hostTime, int64_t latency) {
     silence(out); const Lane l = lane(out, first), r = lane(out, first + 1); if (!l.data || !r.data || l.stride != r.stride) return;
-    ena_sink_read(sink, l.data, r.data, l.stride, l.frames < r.frames ? l.frames : r.frames, nanoseconds(hostTime) + latency, false);
+    ena_sink_read(sink, l.data, r.data, l.stride, l.frames < r.frames ? l.frames : r.frames, audioNanoseconds(hostTime) + latency, false);
 }
 
 // ---- Easy Network Mic
@@ -45,7 +45,7 @@ struct MicPump {
 };
 static AudioObjectPropertyAddress at(UInt32 key) { return (AudioObjectPropertyAddress){key, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}; }
 static bool offers(AudioObjectID device, UInt32 key) { AudioObjectPropertyAddress a = at(key); Boolean settable = false; return AudioObjectHasProperty(device, &a) && AudioObjectIsPropertySettable(device, &a, &settable) == noErr && settable; }
-bool micDriverUsable(AudioObjectID device, bool *current) { const bool new = offers(device, ENAMicProperty); if (current) *current = new; return new || offers(device, ENAMicPropertyV2); }
+bool micDriverUsable(AudioObjectID device, bool *current, bool *output) { const bool new = offers(device, ENAMicProperty); if (current) *current = new; if (output) *output = offers(device, ENAOutputProperty); return new || offers(device, ENAMicPropertyV2); }
 
 static void *pump(void *context) {
     MicPump *p = context; pthread_setname_np("ena.mic"); mach_timebase_info_data_t base; mach_timebase_info(&base);
@@ -56,7 +56,7 @@ static void *pump(void *context) {
     while (!atomic_load(&p->stop)) {
         const int64_t now = enaFrame(p->origin, p->ticks, mach_absolute_time()); if (next < now) next = now + p->lead / 2;
         while (next + p->frames <= now + p->lead + p->frames && !atomic_load(&p->stop)) {
-            ENAMicBlock block; memset(&block, 0, sizeof block); block.origin = p->origin; block.first = next; const int64_t heard = nanoseconds(p->origin + (uint64_t)(next * p->ticks));
+            ENAMicBlock block; memset(&block, 0, sizeof block); block.origin = p->origin; block.first = next; const int64_t heard = audioNanoseconds(p->origin + (uint64_t)(next * p->ticks));
             os_unfair_lock_lock(&p->lock); for (int i = 0; i < p->count; ++i) ena_sink_read(p->sinks[i], block.samples, block.samples + 1, 2, p->frames, heard, true); os_unfair_lock_unlock(&p->lock);
             CFDataRef data = CFDataCreate(NULL, (const UInt8 *)&block, (CFIndex)size); CFPropertyListRef value = data;
             const OSStatus status = AudioObjectSetPropertyData(p->device, &address, 0, NULL, sizeof value, &value); CFRelease(data);
@@ -68,7 +68,7 @@ static void *pump(void *context) {
     return NULL;
 }
 MicPump *micPumpCreate(AudioObjectID device) {
-    bool current = false; if (!micDriverUsable(device, &current)) return NULL;
+    bool current = false; if (!micDriverUsable(device, &current, NULL)) return NULL;
     MicPump *p = calloc(1, sizeof *p); p->device = device; p->property = current ? ENAMicProperty : ENAMicPropertyV2; p->frames = current ? BlockFrames : ENAMicFramesV2; p->lead = current ? LeadFrames : LeadFramesV2; p->ticks = enaTicksPerFrame(); p->lock = OS_UNFAIR_LOCK_INIT;
     AudioObjectPropertyAddress a = at(p->property); CFTypeRef origin = NULL; UInt32 size = sizeof origin; int64_t value = 0;
     const bool ok = AudioObjectGetPropertyData(device, &a, 0, NULL, &size, &origin) == noErr && origin && CFGetTypeID(origin) == CFNumberGetTypeID() && CFNumberGetValue(origin, kCFNumberSInt64Type, &value) && value > 0;
