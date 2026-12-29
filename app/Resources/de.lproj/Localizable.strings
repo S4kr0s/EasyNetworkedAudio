@@ -157,3 +157,7 @@
 "Your settings could not be read. Restart the app." = "Deine Einstellungen konnten nicht gelesen werden. Starte die App neu.";
 "Your settings could not be saved." = "Deine Einstellungen konnten nicht gespeichert werden.";
 "from %@" = "von %@";
+"Slower because %1$@ plays on %2$@" = "Langsamer, weil %1$@ auf %2$@ spielt";
+"Slower because of the output %@" = "Langsamer wegen des Ausgangs %@";
+"Slower because only one app is sent" = "Langsamer, weil nur eine App gesendet wird";
+"Slower until the virtual microphone is installed or updated" = "Langsamer, bis das virtuelle Mikrofon installiert oder aktualisiert ist";

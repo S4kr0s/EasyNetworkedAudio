@@ -4,7 +4,9 @@ import Foundation
 
 /// What each computer tells its peers about itself. Shared with the Windows app; every field is optional there.
 public struct PeerState: Codable, Equatable, Sendable {
-    public struct Stream: Codable, Equatable, Sendable { public var id: Int, name: String, kind: String; public init(id: Int, name: String, kind: String) { self.id = id; self.name = name; self.kind = kind } }
+    /// Why a sound takes the slow way: "app" (`app` plays on `output`, not on the default one), "output" (Windows: `output` hands over late), "single" (one app is sent), "driver" (ours is missing or old).
+    public struct Slow: Codable, Equatable, Sendable { public var why: String, app: String, output: String; public init(_ why: String, app: String = "", output: String = "") { self.why = why; self.app = app; self.output = output } }
+    public struct Stream: Codable, Equatable, Sendable { public var id: Int, name: String, kind: String, slow: Slow?; public init(id: Int, name: String, kind: String, slow: Slow? = nil) { self.id = id; self.name = name; self.kind = kind; self.slow = slow } }
     public struct Output: Codable, Equatable, Sendable, Identifiable { public var id: String, name: String, kind: String; public init(id: String, name: String, kind: String) { self.id = id; self.name = name; self.kind = kind } }
     public struct Playing: Codable, Equatable, Sendable { public var stream: Int, output: String, ms: Double; public init(stream: Int, output: String, ms: Double) { self.stream = stream; self.output = output; self.ms = ms } }
     public struct Ask: Codable, Equatable, Sendable { public var stream: Int, output: String, at: Double } // `at`: when it was made. Each wish counts once.
@@ -22,7 +24,7 @@ public struct PeerState: Codable, Equatable, Sendable {
         func once<T, K: Hashable>(_ list: [T], _ limit: Int, _ key: (T) -> K) -> [T] { var seen = Set<K>(); return Array(list.filter { seen.insert(key($0)).inserted }.prefix(limit)) }
         func real(_ id: String) -> Bool { id.utf8.count < 256 } // no device has a longer one
         let ours = 0..<Int(ENA_MAX_STREAMS); var s = self; s.name = short(name); s.os = short(os); s.kind = short(kind); s.app = short(app)
-        s.streams = once(streams.filter { ours.contains($0.id) }, ours.count) { $0.id }.map { .init(id: $0.id, name: short($0.name), kind: short($0.kind)) }
+        s.streams = once(streams.filter { ours.contains($0.id) }, ours.count) { $0.id }.map { .init(id: $0.id, name: short($0.name), kind: short($0.kind), slow: $0.slow.map { .init(short($0.why), app: short($0.app), output: short($0.output)) }) }
         s.outputs = once(outputs.filter { real($0.id) }, 32) { $0.id }.map { .init(id: $0.id, name: short($0.name), kind: short($0.kind)) }
         s.playing = once(playing.filter { ours.contains($0.stream) && real($0.output) }, ours.count) { $0.stream }.map { .init(stream: $0.stream, output: $0.output, ms: min(max($0.ms, 0), 10000)) }
         s.muted = once(muted.filter(ours.contains), ours.count) { $0 }; s.asks = once(asks.filter { ours.contains($0.stream) && real($0.output) }, ours.count) { $0.stream }
@@ -34,7 +36,7 @@ public struct PeerStatus: Equatable, Sendable, Identifiable {
     public var id = "", name = "", address = "", online = false, wireless = false, roundTrip = 0.0, state = PeerState(), incoming = [Int]()
     public init() {}
 }
-public struct SendStatus: Equatable, Sendable { public var running = false, rate = 0, error: String?; public init() {} }
+public struct SendStatus: Equatable, Sendable { public var running = false, rate = 0, error: String?, slow: PeerState.Slow?; public init() {} }
 public struct ReceiveStatus: Equatable, Sendable, Identifiable {
     public var peer = "", stream = 0, running = false, rate = 0, latency = 0.0, margin = 0.0, drift = 0.0, gaps: UInt64 = 0, repaired: UInt64 = 0, error: String?
     public var id: String { peer + ":\(stream)" }
@@ -165,13 +167,19 @@ public final class Hub {
             if on, !targets.isEmpty, let port, let key, allowed, captures[r.id] == nil, !blocked(name) {
                 do { captures[r.id] = (key, try Capture(engine, stream: r.id, port: port, route: r, mode: settings.mode) { [weak self] in self?.lost(send: r.id) }); failures[name] = nil } catch { fail(name, error) }
             }
-            if let c = captures[r.id] { var t = targets; ena_source_targets(c.device.source, &t, Int32(t.count)); s.running = true; s.rate = c.device.rate } else if on, s.error == nil { s.error = failures[name]?.text }
+            if let c = captures[r.id] { var t = targets; ena_source_targets(c.device.source, &t, Int32(t.count)); s.running = true; s.rate = c.device.rate; s.slow = slow(c.key.port) } else if on, s.error == nil { s.error = failures[name]?.text }
             next.sends[r.id] = s
         }
         if let reader, !captures.values.contains(where: { $0.key.port == reader }) {
             systemOutput.fallback()
             for r in settings.sends where r.source == AudioPort.mix { failures["send \(r.id)"] = nil }
         }
+    }
+    /// Only macOS 15 hands the sound of other apps over late, and only where our own output cannot take its place.
+    private func slow(_ port: AudioPort) -> PeerState.Slow? {
+        guard #unavailable(macOS 26), port.isTap else { return nil }
+        if port.id != AudioPort.mix { return .init("single") }
+        return catalog.driver == .current ? systemOutput.away : .init("driver")
     }
     private func updateReceives(_ engine: OpaquePointer, _ next: inout Status) {
         var wanted = Set<String>()
@@ -209,7 +217,7 @@ public final class Hub {
     private func tell(_ engine: OpaquePointer, _ now: Status) {
         for (p, saved) in zip(now.peers, settings.peers) where p.online {
             var s = asks[p.id] ?? PeerState(); s.name = ThisComputer.name; s.os = "macos"; s.kind = ThisComputer.kind; s.app = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-            s.streams = settings.sends.filter { $0.on && !settings.paused && $0.targets.contains(p.id) }.compactMap { r in catalog.inputs.first { $0.id == r.source }.map { .init(id: r.id, name: $0.name, kind: $0.id == AudioPort.mix ? "system" : $0.isTap ? "app" : "input") } }
+            s.streams = settings.sends.filter { $0.on && !settings.paused && $0.targets.contains(p.id) }.compactMap { r in catalog.inputs.first { $0.id == r.source }.map { .init(id: r.id, name: $0.name, kind: $0.id == AudioPort.mix ? "system" : $0.isTap ? "app" : "input", slow: now.sends[r.id]?.slow) } }
             s.outputs = catalog.outputs.prefix(32).map { .init(id: $0.id, name: $0.name, kind: $0.isMic ? "mic" : $0.id == AudioPort.systemDefault ? "default" : "speaker") }
             for r in now.receives where r.peer == p.id { let route = settings.receive(p.id, r.stream); if settings.paused || !route.on { s.muted.append(r.stream) } else { s.playing.append(.init(stream: r.stream, output: route.output, ms: r.running ? (r.latency * 2).rounded() / 2 : 0)) } }
             let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys; if let data = try? encoder.encode(s) { data.withUnsafeBytes { ena_set_state(engine, saved.handle, $0.bindMemory(to: CChar.self).baseAddress, Int32($0.count)) } }

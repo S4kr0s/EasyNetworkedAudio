@@ -97,8 +97,8 @@ TEST(nobody_else_can_read_the_keys) {
     DeleteFileW(path.c_str()); DeleteFileW(damaged.c_str()); RemoveDirectoryW(folder.c_str()); CHECK(closed, 0); CHECK(file, 0); CHECK(gone, 0); CHECK(copy, 0); return {};
 }
 TEST(peer_state_survives_the_trip) {
-    PeerState s; s.name = "PC"; s.os = "windows"; s.kind = "laptop"; s.app = "2.0.0"; s.streams = {{0, "System audio", "system"}}; s.outputs = {{"{0.0.0.00000000}.{ab}", "Speakers (A\\B)", "speaker"}}; s.playing = {{1, "default", 4.5}}; s.muted = {2}; s.asks = {{1, "x", 1766700000.25}};
-    const auto j = Json::parse(s.json().dump()); CHECK(j && PeerState::read(*j) == s, 0); return {};
+    PeerState s; s.name = "PC"; s.os = "windows"; s.kind = "laptop"; s.app = "2.0.0"; s.streams = {{0, "System audio", "system", {"app", "Discord", "Headphones"}}, {1, "Mic", "input"}}; s.outputs = {{"{0.0.0.00000000}.{ab}", "Speakers (A\\B)", "speaker"}}; s.playing = {{1, "default", 4.5}}; s.muted = {2}; s.asks = {{1, "x", 1766700000.25}};
+    const auto j = Json::parse(s.json().dump()); CHECK(j && PeerState::read(*j) == s, 0); CHECK(s.json().dump().find("slow") == s.json().dump().rfind("slow"), 0); return {}; // only the slow one says so
 }
 TEST(each_wish_counts_once_and_only_for_its_stream) {
     Settings s; CHECK(s.answer("a", {0, "x", 10}), 0); CHECK(!s.answer("a", {0, "x", 10}), 0); // the same text comes again with every other change

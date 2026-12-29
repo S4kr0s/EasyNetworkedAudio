@@ -80,6 +80,16 @@ func tr(_ key: String, _ arguments: CVarArg...) -> String { String(format: tr(ke
     func peer(_ id: String) -> PeerStatus { status.peers.first { $0.id == id } ?? { var p = PeerStatus(); p.id = id; p.name = settings.peers.first { $0.id == id }?.name ?? ""; return p }() }
     var peers: [PeerStatus] { settings.peers.map { peer($0.id) } }
 
+    /// Why a sound takes longer than it could, for the line below it.
+    static func slower(_ s: PeerState.Slow?) -> String? {
+        switch s?.why {
+        case "app": s!.output.isEmpty ? nil : tr("Slower because %1$@ plays on %2$@", s!.app, s!.output)
+        case "output": tr("Slower because of the output %@", s!.output)
+        case "single": tr("Slower because only one app is sent")
+        case "driver": tr("Slower until the virtual microphone is installed or updated")
+        default: nil
+        }
+    }
     func problem(_ r: SendRoute) -> String? {
         guard r.on, !settings.paused else { return nil }
         if let p = port(r.source), !p.isTap {

@@ -80,21 +80,21 @@ public sealed partial class Problem : Grid {
 /// One source on this computer: what it is, where it goes, and whether it is on.
 public sealed class SendRow {
     public readonly StackPanel View;
-    private readonly Studio studio; private readonly int id; private readonly bool compact; private readonly SourceIcon icon; private readonly Choice source; private readonly Button options; private readonly ToggleSwitch on; private readonly Rows<PeerStatus> targets; private readonly Problem problem = new(); private readonly Meter meter = new(3);
+    private readonly Studio studio; private readonly int id; private readonly bool compact; private readonly SourceIcon icon; private readonly Choice source; private readonly Button options; private readonly ToggleSwitch on; private readonly Rows<PeerStatus> targets; private readonly Problem problem = new(); private readonly TextBlock slower = Ui.Text("", Ui.Label, T.Secondary, false, true); private readonly Meter meter = new(3);
     private SendRoute Route => studio.Settings.Sends.Find(r => r.Id == id) ?? new() { Id = id };
 
     public SendRow(Studio studio, int id, bool compact) {
         this.studio = studio; this.id = id; this.compact = compact; var size = compact ? 24.0 : 30; icon = new(size, T.Send, T.SendTint);
         source = new(Tr("Send"), Ui.Body, m => Choice.Sources(m, studio, Route.Source, s => studio.Choose(s, id)), true);
         options = Ui.Tool(Glyph.More, Tr("Options"), Options); options.Width = 30; on = Ui.Switch(T.Send, v => studio.Edit(id, r => r.On = v)); options.Show(!compact);
-        var list = new StackPanel { Spacing = 2 }; targets = new(list, p => p.Id, Target); var below = Ui.Column(8, list, meter, problem); below.Margin = new(size + 10, 0, 0, 0);
+        var list = new StackPanel { Spacing = 2 }; targets = new(list, p => p.Id, Target); var below = Ui.Column(8, list, meter, slower, problem); below.Margin = new(size + 10, 0, 0, 0);
         View = Ui.Column(compact ? 6 : 8, Ui.Row(10, source, icon, source, options, on), below); View.WhileLoaded(() => studio.Waves.Changed += Levels, () => studio.Waves.Changed -= Levels);
     }
     private void Levels() => meter.Decibels = studio.Waves.Decibels($"send {id}");
     public void Update() {
         var r = Route; var port = studio.Port(r.Source); var name = port is null ? r.Source.StartsWith("app:") ? System.IO.Path.GetFileNameWithoutExtension(r.Source[4..]) : Tr("Missing source") : port.Kind == "system" ? Tr("System audio") : port.Name;
         icon.Show(r.Source, port is null ? r.Source.StartsWith("app:") ? Glyph.Note : "\uE897" : Glyph.Source(port.Kind, port.Name)); source.Show(name); on.Put(r.On); on.Named(name, false); ToolTipService.SetToolTip(on, r.On ? Tr("Stop sending") : Tr("Start sending"));
-        targets.Update(studio.Peers); meter.Show(studio.Running(id)); problem.Show(studio.Problem(r)); if (studio.Waves.Demo != null) Levels();
+        targets.Update(studio.Peers); meter.Show(studio.Running(id)); problem.Show(studio.Problem(r)); slower.Say(studio.Slower(r) ?? ""); slower.Show(slower.Text != ""); if (studio.Waves.Demo != null) Levels();
     }
     private void Options() {
         var m = new MenuFlyout { ShouldConstrainToRootBounds = false }; var r = Route; var channels = studio.Port(r.Source) is { IsTap: false } p ? p.Channels : 0;
@@ -126,7 +126,7 @@ public sealed class SendRow {
 public sealed class ReceiveRow {
     public readonly StackPanel View;
     private readonly Studio studio; private readonly string peer; private readonly int stream; private readonly SourceIcon icon; private readonly TextBlock title = Ui.Text("", Ui.Body, null, true), from = Ui.Text("", Ui.Label, T.Secondary), delay = Ui.Text("", Ui.Label, T.Secondary), percent = Ui.Text("", Ui.Label, T.Secondary);
-    private readonly ToggleSwitch on; private readonly Choice output, pair; private readonly Problem problem = new(); private readonly Meter meter = new(4); private readonly FontIcon loud = Ui.Symbol(Glyph.Low, 14, T.Secondary); private readonly StackPanel below; private readonly Slider slider; private bool showing;
+    private readonly ToggleSwitch on; private readonly Choice output, pair; private readonly Problem problem = new(); private readonly TextBlock slower = Ui.Text("", Ui.Label, T.Secondary, false, true); private readonly Meter meter = new(4); private readonly FontIcon loud = Ui.Symbol(Glyph.Low, 14, T.Secondary); private readonly StackPanel below; private readonly Slider slider; private bool showing;
     private ReceiveRoute Route => studio.Settings.Receive(peer, stream);
 
     public ReceiveRow(Studio studio, string id, bool compact) {
@@ -140,7 +140,7 @@ public sealed class ReceiveRow {
         slider.ValueChanged += (_, e) => { if (showing) return; var v = Math.Abs(e.NewValue - 100) < 4 ? 100 : Math.Round(e.NewValue); if (v != e.NewValue) { slider.Value = v; return; } studio.Edit(peer, stream, r => r.Volume = v / 100); };
         meter.Margin = new(9, 0, 9, 0); var mark = new Border { Width = 1, Height = 12, Background = T.HairlineStrong, HorizontalAlignment = HorizontalAlignment.Center }; var bar = new Grid { Height = 32, Children = { meter, mark, slider } };
         var back = Ui.Quiet(percent, () => studio.Edit(peer, stream, r => r.Volume = 1), "Bare").Named(Tr("Back to 100 %")); back.MinWidth = 48; back.HorizontalContentAlignment = HorizontalAlignment.Right; back.Margin = new(0, 0, -6, 0); percent.HorizontalAlignment = HorizontalAlignment.Right; loud.Width = 16;
-        var where = Ui.Row(6, output, output, pair, delay); below = Ui.Column(compact ? 2 : 4, where, Ui.Row(8, bar, loud, bar, back), problem); below.Margin = new(size + 10, 0, 0, 0);
+        var where = Ui.Row(6, output, output, pair, delay); below = Ui.Column(compact ? 2 : 4, where, slower, Ui.Row(8, bar, loud, bar, back), problem); below.Margin = new(size + 10, 0, 0, 0);
         View = Ui.Column(compact ? 5 : 7, Ui.Row(10, names, icon, names, on), below); View.WhileLoaded(() => studio.Waves.Changed += Levels, () => studio.Waves.Changed -= Levels);
     }
     private void Levels() => meter.Decibels = studio.Waves.Decibels($"{peer}:{stream}");
@@ -148,7 +148,7 @@ public sealed class ReceiveRow {
         var p = studio.Peer(peer); var r = Route; var source = p.State.Streams.Find(x => x.Id == stream); var port = studio.Output(r.Output); showing = true;
         icon.Show("", Glyph.Source(source?.Kind ?? "system", source?.Name ?? "")); title.Say(source?.Kind == "system" ? Tr("System audio") : source?.Name ?? Tr("Sound")); from.Say(Tr("from %@", p.Name)); on.Put(r.On); on.Named($"{title.Text} {from.Text}", false); ToolTipService.SetToolTip(on, r.On ? Tr("Stop playing this here") : Tr("Play this here"));
         below.Show(r.On); output.Show(port?.Name ?? Tr("Missing output"), Glyph.Output(port?.Kind ?? "", port?.Name ?? "")); pair.Visibility = port?.Channels > 2 ? Visibility.Visible : Visibility.Collapsed; pair.Show($"{r.Pair + 1} + {r.Pair + 2}");
-        delay.Say(s.Running ? Tr("%.1f ms", s.Latency) : ""); slider.Value = r.Volume * 100; percent.Say($"{Math.Round(r.Volume * 100)} %"); percent.Foreground = r.Volume > 1 ? T.Warn : T.Secondary; loud.Glyph = r.Volume == 0 ? Glyph.Muted : Glyph.Low; problem.Show(s.Error is { } e ? Reported(e) : null); showing = false; if (studio.Waves.Demo != null) Levels();
+        delay.Say(s.Running ? Tr("%.1f ms", s.Latency) : ""); slower.Say(s.Running ? Studio.Slower(source?.Slow) ?? "" : ""); slower.Show(slower.Text != ""); slider.Value = r.Volume * 100; percent.Say($"{Math.Round(r.Volume * 100)} %"); percent.Foreground = r.Volume > 1 ? T.Warn : T.Secondary; loud.Glyph = r.Volume == 0 ? Glyph.Muted : Glyph.Low; problem.Show(s.Error is { } e ? Reported(e) : null); showing = false; if (studio.Waves.Demo != null) Levels();
     }
 }
 

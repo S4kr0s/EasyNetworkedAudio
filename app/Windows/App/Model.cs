@@ -30,12 +30,12 @@ public sealed class Settings {
 public sealed record Port(string Id, string Name, string Kind, int Channels, int Rate) { public const string DefaultOutput = "default", System = "system"; [JsonIgnore] public bool IsTap => Kind is "system" or "app"; }
 public sealed class Catalog { public List<Port> Inputs { get; set; } = []; public List<Port> Outputs { get; set; } = []; }
 public sealed class PeerState {
-    public sealed record Named(string Id, string Name, string Kind); public sealed record Stream(int Id, string Name, string Kind); public sealed record Play(int Stream, string Output, double Ms);
+    public sealed record Named(string Id, string Name, string Kind); public sealed record Slow(string Why = "", string App = "", string Output = ""); public sealed record Stream(int Id, string Name, string Kind, Slow? Slow = null); public sealed record Play(int Stream, string Output, double Ms);
     public string Name { get; set; } = ""; public string Os { get; set; } = ""; public string Kind { get; set; } = "desktop";
     public List<Stream> Streams { get; set; } = []; public List<Named> Outputs { get; set; } = []; public List<Play> Playing { get; set; } = []; public List<int> Muted { get; set; } = [];
 }
 public sealed class PeerStatus { public string Id { get; set; } = ""; public string Name { get; set; } = ""; public string Address { get; set; } = ""; public bool Online { get; set; } public bool Wireless { get; set; } public double RoundTrip { get; set; } public List<int> Incoming { get; set; } = []; public PeerState State { get; set; } = new(); }
-public sealed class SendStatus { public int Id { get; set; } public bool Running { get; set; } public string? Error { get; set; } }
+public sealed class SendStatus { public int Id { get; set; } public bool Running { get; set; } public string? Error { get; set; } public PeerState.Slow? Slow { get; set; } }
 public sealed class ReceiveStatus { public string Peer { get; set; } = ""; public int Stream { get; set; } public bool Running { get; set; } public int Rate { get; set; } public double Latency { get; set; } public long Gaps { get; set; } public string? Error { get; set; } [JsonIgnore] public string Id => $"{Peer}:{Stream}"; }
 public sealed class Status { public List<PeerStatus> Peers { get; set; } = []; public List<SendStatus> Sends { get; set; } = []; public List<ReceiveStatus> Receives { get; set; } = []; public string? NetworkError { get; set; } }
 public sealed class Release { public sealed class Asset { public string Name { get; set; } = ""; [JsonPropertyName("browser_download_url")] public string Url { get; set; } = ""; } [JsonPropertyName("tag_name")] public string Tag { get; set; } = ""; public List<Asset> Assets { get; set; } = []; }
