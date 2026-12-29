@@ -41,7 +41,7 @@ Outcome simulate(const Setup &s, unsigned seed = 1) {
             if (uniform(random) >= s.loss) wire.push_back({arrives, sent});
             sent += s.packet;
         }
-        std::sort(wire.begin(), wire.end(), [](auto &a, auto &b) { return a.at < b.at; });
+        std::stable_sort(wire.begin(), wire.end(), [](auto &a, auto &b) { return a.at < b.at; });
         while (!wire.empty() && wire.front().at <= t) {
             const uint64_t first = wire.front().first; const int64_t arrived = int64_t(wire.front().at * 1e9) + 1; wire.erase(wire.begin());
             for (unsigned i = 0; i < s.packet; ++i) fill(i, double(first + i));
