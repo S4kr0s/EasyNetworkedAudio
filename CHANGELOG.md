@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.2
+
+- **Windows: no more dropouts on outputs that take sound unevenly,** such as Steam's virtual microphone. The app now notices that such an output needs more in hand. It takes a few seconds after the start.
+
 ## 2.1.1
 
 - **The app says why a sound is slower.** When Windows or macOS 15 cannot hand over the sound without the wait, a line below it names the reason, for example *Slower because Discord plays on Headphones*. It shows on both computers, once both have this version.
