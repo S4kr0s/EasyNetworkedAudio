@@ -365,7 +365,7 @@ void Capture::removeOwn(float *stereo, int frames, int64_t heard) {
     }
 }
 
-// Windows stamps loopback packets 33 to 41 ms after the mixer made them, on every device tried (Realtek, VB-CABLE, Voicemeeter, Oculus; Windows 10 and 11).
+// Windows stamps process loopback packets 33 to 41 ms after the mixer made them, on every device tried (Realtek, VB-CABLE, Voicemeeter, Oculus; Windows 10 and 11).
 constexpr int64_t kLoopbackDelay = 35'000'000;
 
 HRESULT Capture::run() {
