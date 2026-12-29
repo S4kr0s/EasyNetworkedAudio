@@ -39,7 +39,9 @@ public enum Bench {
             try? (peers + sends + receives + [s.networkError ?? "network ok"]).joined(separator: "\n").write(toFile: log, atomically: true, encoding: .utf8)
         }, onSettings: { saved = $0; try? saved.save() })
         hub.apply(Catalog.read(appNames: appNames)); hub.start()
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { hub.stop(); exit(0) }
+        let monitor = AudioMonitor { hub.apply(Catalog.read(appNames: appNames)) }
+        monitor.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { monitor.stop(); hub.stop(); exit(0) }
         RunLoop.main.run(); exit(0)
     }
 
@@ -92,16 +94,23 @@ public enum Bench {
         let dev = device(uid); guard dev != 0 else { finish(log, ["error,no device \(uid)"], ok: false) }
         let rate: Double = property(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, 48000), cap = Int((seconds + 2) * rate)
         let pcm = UnsafeMutablePointer<Float>.allocate(capacity: cap); pcm.initialize(repeating: 0, count: cap)
-        let blocks = UnsafeMutablePointer<(Int, Double)>.allocate(capacity: cap / 16)
+        let blocks = UnsafeMutablePointer<(Int, Double, Double)>.allocate(capacity: cap / 16)
+        // The input timestamp describes the sample, not when it reached the callback.
+        if uid == "de.sakros.ena.reader" {
+            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+            var size: UInt32 = 128
+            AudioObjectSetPropertyData(dev, &a, 0, nil, 4, &size)
+        }
         var used = 0, blockCount = 0, proc: AudioDeviceIOProcID?
         AudioDeviceCreateIOProcIDWithBlock(&proc, dev, nil) { _, input, at, output, _ in
+            let arrived = mach_absolute_time()
             for b in UnsafeMutableAudioBufferListPointer(output) { if let d = b.mData { memset(d, 0, Int(b.mDataByteSize)) } }
             let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             guard let b = list.first, let raw = b.mData, b.mNumberChannels > 0 else { return }
             let ch = Int(b.mNumberChannels), n = Int(b.mDataByteSize) / 4 / ch, p = raw.assumingMemoryBound(to: Float.self)
             guard used + n <= cap, blockCount < cap / 16 else { return }
             for i in 0..<n { pcm[used + i] = p[i * ch] }
-            blocks[blockCount] = (used, ns(at.pointee.mHostTime)); blockCount += 1; used += n
+            blocks[blockCount] = (used, ns(at.pointee.mHostTime), ns(arrived)); blockCount += 1; used += n
         }
         let began = Date().timeIntervalSince1970; AudioDeviceStart(dev, proc); Thread.sleep(forTimeInterval: seconds); AudioDeviceStop(dev, proc)
         var lines = ["info,rate \(rate) frames \(used) blocks \(blockCount)"], i = 0, block = 0
@@ -116,7 +125,8 @@ public enum Bench {
             let l = best > 0 ? abs(pcm[best - 1]) : 0, m = abs(pcm[best]), r = best + 1 < used ? abs(pcm[best + 1]) : 0, d = l - 2 * m + r
             let frame = Double(best) + (d == 0 ? 0 : Double(0.5 * (l - r) / d))
             while block + 1 < blockCount && blocks[block + 1].0 <= best { block += 1 }
-            lines.append(String(format: "heard,%.0f,%.6f", blocks[block].1 + (frame - Double(blocks[block].0)) / rate * 1e9, m)); i = best + hold
+            lines.append(String(format: "heard,%.0f,%.6f", blocks[block].1 + (frame - Double(blocks[block].0)) / rate * 1e9, m))
+            lines.append(String(format: "callback,%.0f", blocks[block].2)); i = best + hold
         }
         finish(log, lines, ok: lines.contains { $0.hasPrefix("heard") })
     }
