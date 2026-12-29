@@ -1,3 +1,4 @@
+import AppKit
 import AudioToolbox
 import Engine
 import Foundation
@@ -75,6 +76,7 @@ final class SystemOutput {
     private var gain: Float = 1, silenced = false
     private var retry = DispatchTime.now(), pause = 5.0, opened = DispatchTime.now(), failedOn: AudioObjectID = 0
     private var elsewhere = Elsewhere()
+    private(set) var away: PeerState.Slow? // the app that keeps us from taking the place of the default output
 
     func stop() {
         if output != 0, Self.current == output, let real, real.object.isAlive { _ = real.object.makeDefault() }
@@ -91,6 +93,14 @@ final class SystemOutput {
         return found
     }
 
+    private static func name(_ apps: Set<pid_t>, besides real: AudioObjectID) -> PeerState.Slow? {
+        for p in system.ids(kAudioHardwarePropertyProcessObjectList) {
+            let pid = p.get(kAudioProcessPropertyPID, fallback: pid_t(-1)); guard apps.contains(pid), let app = NSRunningApplication(processIdentifier: pid)?.localizedName else { continue }
+            for d in p.ids(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput) where d != real { if let uid = d.string(kAudioDevicePropertyDeviceUID), AudioPort.isPublicDevice(uid), let output = d.string(kAudioObjectPropertyName) { return .init("app", app: app, output: output) } }
+        }
+        return nil
+    }
+
     /// Every try moves all sound to another output and back, so a way that keeps failing is tried less and less.
     func fallback() {
         if output != 0, DispatchTime.now() > opened + 60 { pause = 5 }
@@ -100,7 +110,8 @@ final class SystemOutput {
     func update(mic: AudioObjectID, play: Bool) -> AudioPort? {
         if Self.current != failedOn, output == 0, retry > .now() { pause = 5; retry = .now() } // another output, another chance
         guard DispatchTime.now() >= retry else { return nil }
-        if elsewhere.keepsTap(Self.playing(to: output), at: .now()) { stop(); return nil }
+        if elsewhere.keepsTap(Self.playing(to: output), at: .now()) { away = Self.name(elsewhere.apps, besides: real?.object ?? Self.current) ?? away; stop(); return nil }
+        away = nil
         let selected = Self.current
         let device = selected == output ? real?.object ?? 0 : selected
         guard device != 0, device.isAlive, let uid = device.string(kAudioDevicePropertyDeviceUID),
@@ -141,7 +152,7 @@ final class SystemOutput {
 /// An app may play straight to a device of its choice and never reach our output. The tap hears it, so the tap
 /// takes over until that app quits. Apps that follow the default output get time to move over first.
 struct Elsewhere {
-    private var since = [pid_t: DispatchTime](), apps = Set<pid_t>()
+    private var since = [pid_t: DispatchTime](); private(set) var apps = Set<pid_t>()
     mutating func keepsTap(_ playing: [pid_t: Bool], at now: DispatchTime) -> Bool {
         apps = apps.filter { playing[$0] != nil }
         since = since.filter { playing[$0.key] == true }

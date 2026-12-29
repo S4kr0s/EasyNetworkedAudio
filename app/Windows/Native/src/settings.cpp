@@ -97,9 +97,10 @@ Json Settings::json() const {
     return Json::object().set("computer", computer).set("mode", kModes[mode]).set("visible", visible).set("resume", resume).set("paused", paused).set("port", port).set("peers", p).set("sends", s).set("receives", r).set("answered", a);
 }
 
+Json slowJson(const PeerState::Slow &s) { return Json::object().set("why", s.why).set("app", s.app).set("output", s.output); }
 PeerState PeerState::read(const Json &j) {
     PeerState s; s.name = j["name"].str(); s.os = j["os"].str(); s.kind = j["kind"].str("desktop"); s.app = j["app"].str();
-    for (auto &[_, x] : j["streams"].items) s.streams.push_back({x["id"].whole(-1), x["name"].str(), x["kind"].str()});
+    for (auto &[_, x] : j["streams"].items) s.streams.push_back({x["id"].whole(-1), x["name"].str(), x["kind"].str(), {x["slow"]["why"].str(), x["slow"]["app"].str(), x["slow"]["output"].str()}});
     for (auto &[_, x] : j["outputs"].items) s.outputs.push_back({x["id"].str(), x["name"].str(), x["kind"].str()});
     for (auto &[_, x] : j["playing"].items) s.playing.push_back({x["stream"].whole(-1), x["output"].str(), x["ms"].num()});
     for (auto &[_, x] : j["muted"].items) s.muted.push_back(x.whole(-1));
@@ -126,13 +127,13 @@ PeerState PeerState::cleaned() const {
     auto real = [](auto list, auto key) { std::erase_if(list, [&](auto &x) { return key(x).size() > 255; }); return list; }; auto output = [](auto &x) { return x.output; }; // no device has a longer id
     auto id = [](auto &x) { return x.id; }; auto stream = [](auto &x) { return x.stream; }; auto self = [](int x) { return x; };
     PeerState s; s.name = tidy(name); s.os = tidy(os); s.kind = tidy(kind); s.app = tidy(app);
-    s.streams = once(ours(streams, id), ENA_MAX_STREAMS, id); s.outputs = once(real(outputs, id), 32, id); for (auto &x : s.streams) { x.name = tidy(x.name); x.kind = tidy(x.kind); } for (auto &x : s.outputs) { x.name = tidy(x.name); x.kind = tidy(x.kind); }
+    s.streams = once(ours(streams, id), ENA_MAX_STREAMS, id); s.outputs = once(real(outputs, id), 32, id); for (auto &x : s.streams) { x.name = tidy(x.name); x.kind = tidy(x.kind); x.slow = {tidy(x.slow.why), tidy(x.slow.app), tidy(x.slow.output)}; } for (auto &x : s.outputs) { x.name = tidy(x.name); x.kind = tidy(x.kind); }
     s.playing = once(real(ours(playing, stream), output), ENA_MAX_STREAMS, stream); for (auto &x : s.playing) x.ms = std::clamp(x.ms, 0.0, 10000.0);
     s.muted = once(ours(muted, self), ENA_MAX_STREAMS, self); s.asks = once(real(ours(asks, stream), output), ENA_MAX_STREAMS, stream); return s;
 }
 Json PeerState::json() const {
     Json st = Json::list(), ou = Json::list(), pl = Json::list(), mu = Json::list(), as = Json::list();
-    for (auto &x : streams) st.add(Json::object().set("id", x.id).set("name", x.name).set("kind", x.kind));
+    for (auto &x : streams) { auto o = Json::object().set("id", x.id).set("name", x.name).set("kind", x.kind); if (!x.slow.why.empty()) o.set("slow", slowJson(x.slow)); st.add(o); }
     for (auto &x : outputs) ou.add(Json::object().set("id", x.id).set("name", x.name).set("kind", x.kind));
     for (auto &x : playing) pl.add(Json::object().set("stream", x.stream).set("output", x.output).set("ms", x.ms));
     for (int x : muted) mu.add(x);

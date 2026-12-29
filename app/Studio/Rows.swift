@@ -55,6 +55,7 @@ struct SendRow: View {
             }
             VStack(spacing: 3) { ForEach(studio.peers) { target($0) } }.padding(.leading, compact ? 31 : 35)
             if studio.status.sends[route.id]?.running == true { LevelLine(waves: studio.waves, id: "send \(route.id)").padding(.leading, compact ? 31 : 35) }
+            if let text = Studio.slower(studio.status.sends[route.id]?.slow) { Slower(text: text).padding(.leading, compact ? 31 : 35) }
             if let text = studio.problem(route) { Problem(text: text).padding(.leading, compact ? 31 : 35) }
         }
     }
@@ -109,6 +110,7 @@ struct ReceiveRow: View {
                     Spacer(minLength: 4)
                     if stream.running { Text(String(format: tr("%.1f ms"), stream.latency)).font(T.label).monospacedDigit().foregroundStyle(T.inkSecondary) }
                 }.padding(.leading, inset)
+                if stream.running, let text = Studio.slower(source?.slow) { Slower(text: text).padding(.leading, inset) }
                 Volume(waves: studio.waves, id: stream.id, volume: Binding(get: { route.volume * 100 }, set: { v in studio.edit(stream) { $0.volume = v / 100 } })).padding(.leading, inset)
                 if let text = stream.error { Problem(text: text).padding(.leading, inset) }
             }
@@ -137,6 +139,7 @@ private struct Volume: View {
     }
 }
 private struct LevelLine: View { @ObservedObject var waves: Waves; let id: String; var body: some View { Meter(decibels: waves.decibels(id)) } }
+struct Slower: View { let text: String; var body: some View { Text(text).font(T.label).foregroundStyle(T.inkSecondary).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) } }
 struct Problem: View { let text: String; var body: some View { Label(text, systemImage: "exclamationmark.triangle.fill").font(T.label).foregroundStyle(T.warn).fixedSize(horizontal: false, vertical: true) } }
 
 struct ModePicker: View {

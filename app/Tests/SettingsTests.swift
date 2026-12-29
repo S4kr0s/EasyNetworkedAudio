@@ -37,8 +37,9 @@ private let key = Data(1...32)
     #expect(ThisComputer.kind(product: "Mac Studio", battery: false) == "studio"); #expect(ThisComputer.kind(product: "iMac", battery: false) == "imac"); #expect(ThisComputer.kind(product: "Mac Pro", battery: false) == "desktop")
 }
 @Test func stateFromANewerOrOtherSystemIsStillReadable() throws {
-    let s = try JSONDecoder().decode(PeerState.self, from: Data(#"{"name":"PC","os":"windows","new":[1],"streams":[{"id":0,"name":"Game","kind":"app"}],"playing":7}"#.utf8))
-    #expect(s.name == "PC" && s.os == "windows" && s.streams.count == 1 && s.playing.isEmpty && s.outputs.isEmpty)
+    let s = try JSONDecoder().decode(PeerState.self, from: Data(#"{"name":"PC","os":"windows","new":[1],"streams":[{"id":0,"name":"Game","kind":"app"},{"id":1,"name":"All","kind":"system","slow":{"why":"app","app":"Discord","output":"Headphones"}}],"playing":7}"#.utf8))
+    #expect(s.streams[0].slow == nil && s.streams[1].slow == .init("app", app: "Discord", output: "Headphones"))
+    #expect(s.name == "PC" && s.os == "windows" && s.streams.count == 2 && s.playing.isEmpty && s.outputs.isEmpty)
 }
 @Test func stateFromAPeerIsCleaned() {
     var s = PeerState(); s.name = "A\nB" + String(repeating: "ü", count: 90); s.outputs = (0..<50).map { .init(id: "\($0 / 2)", name: "x", kind: "speaker") }; s.streams = [.init(id: 0, name: "a", kind: "app"), .init(id: 0, name: "b", kind: "app"), .init(id: 99, name: "c", kind: "app")]

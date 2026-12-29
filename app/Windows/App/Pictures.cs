@@ -37,11 +37,11 @@ public static class Pictures {
         var all = new[] { ("MacBook Pro", "laptop", "macos", false, 47.6), ("Mac mini", "mini", "macos", false, 49.8), ("Living Room", "desktop", "windows", true, 58.2) };
         for (var n = 0; n < count; n++) {
             var x = all[n]; var peer = new Peer { Key = [.. Enumerable.Range(n, 32).Select(i => (byte)i)], Name = x.Item1, Address = $"192.168.1.{20 + n}" }; s.Peers.Add(peer); var ms = live ? x.Item5 : 0;
-            now.Peers.Add(new() { Id = peer.Id, Name = x.Item1, Address = peer.Address, Online = true, Wireless = x.Item4, RoundTrip = 0.6, Incoming = n < 2 && live ? [0] : [], State = new() { Name = x.Item1, Kind = x.Item2, Os = x.Item3, Outputs = [new("default", "Speakers", "default"), new("hp", "Headphones", "speaker")], Streams = [n == 0 ? new(0, "USB Microphone", "input") : new(0, "Spotify", "app")], Playing = live ? [new(0, "default", ms), new(1, "hp", ms)] : [] } });
+            now.Peers.Add(new() { Id = peer.Id, Name = x.Item1, Address = peer.Address, Online = true, Wireless = x.Item4, RoundTrip = 0.6, Incoming = n < 2 && live ? [0] : [], State = new() { Name = x.Item1, Kind = x.Item2, Os = x.Item3, Outputs = [new("default", "Speakers", "default"), new("hp", "Headphones", "speaker")], Streams = [n == 0 ? new(0, "USB Microphone", "input") : new(0, "Spotify", "app", new("single"))], Playing = live ? [new(0, "default", ms), new(1, "hp", ms)] : [] } });
             if (n < 2 && live) { now.Receives.Add(new() { Peer = peer.Id, Running = true, Latency = ms - 0.2, Rate = 48000 }); if (n == 0) s.Set(new() { Peer = peer.Id, Output = "hp" }); }
         }
-        if (count > 0) { s.Sends.Add(new() { Source = "system", Targets = [.. s.Peers.Select(p => p.Id)], On = live }); now.Sends.Add(new() { Running = live }); }
-        if (count > 2) { s.Sends.Add(new() { Id = 1, Source = "app:Spotify.exe", Targets = [s.Peers[1].Id] }); now.Sends.Add(new() { Id = 1, Running = true }); }
+        if (count > 0) { s.Sends.Add(new() { Source = "system", Targets = [.. s.Peers.Select(p => p.Id)], On = live }); now.Sends.Add(new() { Running = live, Slow = count > 1 ? new("app", "Discord", "Headphones (Oculus)") : null }); }
+        if (count > 2) { s.Sends.Add(new() { Id = 1, Source = "app:Spotify.exe", Targets = [s.Peers[1].Id] }); now.Sends.Add(new() { Id = 1, Running = true, Slow = new("single") }); }
         var studio = new Studio(s, now, c, pairing, nearby ? [new("MacBook Pro", "192.168.1.20", false), new("Mac mini", "192.168.1.21", false)] : null) { Name = "Studio PC", Kind = "desktop" }; studio.Waves.Demo = 3.37; return studio;
     }
 }

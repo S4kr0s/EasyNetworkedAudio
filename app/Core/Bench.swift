@@ -36,7 +36,8 @@ public enum Bench {
             let sends = s.sends.map { "send \($0.key) running \($0.value.running) rate \($0.value.rate) error \($0.value.error ?? "-")" }
             let receives = s.receives.map { String(format: "receive %@ running %d latency %.2f margin %.2f drift %.1f gaps %llu repaired %llu error %@", $0.id, $0.running ? 1 : 0, $0.latency, $0.margin, $0.drift, $0.gaps, $0.repaired, $0.error ?? "-") }
             let peers = s.peers.map { String(format: "peer %@ online %d wireless %d rtt %.2f at %@", $0.name, $0.online ? 1 : 0, $0.wireless ? 1 : 0, $0.roundTrip, $0.address) }
-            try? (peers + sends + receives + [s.networkError ?? "network ok"]).joined(separator: "\n").write(toFile: log, atomically: true, encoding: .utf8)
+            let late = s.peers.flatMap { p in p.state.streams.compactMap { x in x.slow.map { "slow \(p.name) \(x.id) \($0.why) \($0.app) > \($0.output)" } } }
+            try? (peers + late + sends + receives + [s.networkError ?? "network ok"]).joined(separator: "\n").write(toFile: log, atomically: true, encoding: .utf8)
         }, onSettings: { saved = $0; try? saved.save() })
         hub.apply(Catalog.read(appNames: appNames)); hub.start()
         let monitor = AudioMonitor { hub.apply(Catalog.read(appNames: appNames)) }

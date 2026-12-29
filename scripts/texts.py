@@ -16,7 +16,8 @@ used |= set(re.findall(r'\bTr\(' + text, "\n".join(p.read_text() for p in sorted
 used |= set(re.findall(r'"([A-Z][^"\\%{}]*[a-z] [^"\\%{}]*\.)"', "\n".join(p.read_text() for p in sorted((windows / "Native/src").glob("*.cpp")))))
 entries = dict(re.findall(r'^"((?:[^"\\]|\\.)*)" = "((?:[^"\\]|\\.)*)";', (root / "app/Resources/de.lproj/Localizable.strings").read_text(), re.M))
 missing, unused = sorted(used - set(entries)), sorted(set(entries) - used)
-holes = [k for k, v in entries.items() if sorted(re.findall(r'%[\d.$]*(?:l*[df@])', k)) != sorted(re.sub(r'\d\$', '', x) for x in re.findall(r'%[\d.$]*(?:l*[df@])', v))]
+places = lambda s: sorted(re.sub(r'\d\$', '', x) for x in re.findall(r'%[\d.$]*(?:l*[df@])', s))
+holes = [k for k, v in entries.items() if places(k) != places(v)]
 for title, keys in (("missing in German", missing), ("not used any more", unused), ("placeholders differ", holes)):
     for k in keys: print(f"{title}: {k}")
 sys.exit(1 if missing or unused or holes else 0)
