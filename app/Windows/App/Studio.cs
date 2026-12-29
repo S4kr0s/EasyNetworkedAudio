@@ -62,6 +62,9 @@ public sealed class Studio {
     public PeerStatus Peer(string id) => Status.Peers.Find(p => p.Id == id) ?? new() { Id = id, Name = Settings.Peers.Find(p => p.Id == id)?.Name ?? "" };
     public List<PeerStatus> Peers => [.. Settings.Peers.Select(p => Peer(p.Id))];
     public bool Running(int send) => Status.Sends.Any(s => s.Id == send && s.Running);
+    /// Why a sound takes longer than it could, for the line below it.
+    public static string? Slower(PeerState.Slow? s) => s?.Why switch { "app" when s.Output != "" => Tr("Slower because %1$@ plays on %2$@", s.App, s.Output), "output" => Tr("Slower because of the output %@", s.Output), "single" => Tr("Slower because only one app is sent"), "driver" => Tr("Slower until the virtual microphone is installed or updated"), _ => null };
+    public string? Slower(SendRoute r) => r.On && !Settings.Paused && Status.Sends.Find(s => s.Id == r.Id) is { Running: true } s ? Slower(s.Slow) : null;
     public string? Problem(SendRoute r) => r.On && !Settings.Paused && Status.Sends.Find(s => s.Id == r.Id)?.Error is { } e ? Reported(e) : null;
     /// From sound here to sound there, or the other way round; the longer one counts.
     public double? Latency(PeerStatus p) => Status.Receives.Where(r => r.Peer == p.Id && r.Running).Select(r => r.Latency).Concat(p.State.Playing.Select(x => x.Ms)).Where(x => x > 0).Select(x => (double?)x).Max();

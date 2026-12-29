@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1
+
+- **The app says why a sound is slower.** When Windows or macOS 15 cannot hand over the sound without the wait, a line below it names the reason, for example *Slower because Discord plays on Headphones*. It shows on both computers, once both have this version.
+
 ## 2.1.0
 
 - **System audio from Windows without the wait.** What the PC plays comes out on the other computer about 37 ms sooner, practically at the same time as on the PC itself. How: docs/LATENCY.md.

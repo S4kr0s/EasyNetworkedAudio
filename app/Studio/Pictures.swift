@@ -40,11 +40,11 @@ private final class ActiveWindow: NSWindow { override var isKeyWindow: Bool { tr
         for (n, x) in all.prefix(count).enumerated() {
             let peer = Peer(key: Data((0..<32).map { UInt8($0 + n) }), computer: "", name: x.0, address: "192.168.1.\(20 + n)"); s.peers.append(peer)
             var p = PeerStatus(); p.id = peer.id; p.name = x.0; p.address = peer.address; p.online = true; p.wireless = x.3; p.roundTrip = 0.6; p.state.kind = x.1; p.state.os = x.2; p.state.name = x.0
-            p.state.outputs = [.init(id: "default", name: "Speakers", kind: "default"), .init(id: "hp", name: "Headphones", kind: "speaker")]; p.state.streams = [.init(id: 0, name: n == 0 ? "USB Microphone" : "Spotify", kind: n == 0 ? "input" : "app")]
+            p.state.outputs = [.init(id: "default", name: "Speakers", kind: "default"), .init(id: "hp", name: "Headphones", kind: "speaker")]; p.state.streams = [.init(id: 0, name: n == 0 ? "USB Microphone" : "Spotify", kind: n == 0 ? "input" : "app", slow: n == 1 ? .init("app", app: "Discord", output: "Headphones (Oculus)") : nil)]
             if live { p.state.playing = [.init(stream: 0, output: "default", ms: x.4), .init(stream: 1, output: "hp", ms: x.4)] }; p.incoming = n < 2 && live ? [0] : []; now.peers.append(p)
             if n < 2, live { var r = ReceiveStatus(); r.peer = p.id; r.running = true; r.latency = x.4 - 0.2; r.rate = 48000; now.receives.append(r); if n == 0 { var route = ReceiveRoute(peer: p.id, stream: 0); route.output = AudioPort.mic; s.set(route) } }
         }
-        if count > 0 { s.sends = [SendRoute(id: 0, source: "system", targets: s.peers.map(\.id), on: live)]; var x = SendStatus(); x.running = live; x.rate = 48000; now.sends[0] = x }
+        if count > 0 { s.sends = [SendRoute(id: 0, source: "system", targets: s.peers.map(\.id), on: live)]; var x = SendStatus(); x.running = live; x.rate = 48000; x.slow = count > 1 ? .init("app", app: "Discord", output: "USB Headset") : nil; now.sends[0] = x }
         if count > 2 { s.sends.append(SendRoute(id: 1, source: "app:com.apple.Music", targets: [s.peers[1].id])); var x = SendStatus(); x.running = true; now.sends[1] = x }
         let list = nearby ? [Nearby(id: "1", name: "MacBook Pro", address: "192.168.1.20", paired: false), Nearby(id: "2", name: "Studio PC", address: "192.168.1.21", paired: false)] : []
         let studio = Studio(demo: s, status: now, catalog: c, pairing: pairing, nearby: list); studio.waves.demo = 3.37; return studio

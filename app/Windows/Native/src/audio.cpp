@@ -130,8 +130,8 @@ std::wstring describe(DWORD process) { // the name a program gives itself, such 
 // Which programs have opened a sound stream. An app stays listed until it ends, so a pause does not make it vanish.
 class Apps {
   public:
-    void read(const std::vector<ComPtr<IMMDevice>> &devices, std::vector<Port> &out, std::set<std::wstring> &busy) {
-        std::map<DWORD, bool> playing; std::map<std::wstring, ComPtr<IAudioSessionManager2>> kept;
+    void read(const std::vector<ComPtr<IMMDevice>> &devices, std::vector<Port> &out, std::map<std::wstring, std::string> &busy) {
+        std::map<DWORD, bool> playing; std::map<std::wstring, DWORD> by; std::map<std::wstring, ComPtr<IAudioSessionManager2>> kept;
         for (auto &d : devices) {
             wchar_t *raw = nullptr; if (FAILED(d->GetId(&raw))) continue; const std::wstring id = raw; CoTaskMemFree(raw);
             auto &manager = kept[id]; manager = managers[id]; if (!manager && FAILED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &manager))) continue;
@@ -139,7 +139,7 @@ class Apps {
             for (int i = 0; i < count; ++i) {
                 ComPtr<IAudioSessionControl> session; ComPtr<IAudioSessionControl2> more; AudioSessionState state{}; DWORD process = 0;
                 if (FAILED(sessions->GetSession(i, &session)) || FAILED(session.As(&more)) || more->IsSystemSoundsSession() == S_OK || FAILED(session->GetState(&state)) || state == AudioSessionStateExpired) continue;
-                if (SUCCEEDED(more->GetProcessId(&process)) && process && process != GetCurrentProcessId()) { playing[process] |= state == AudioSessionStateActive; if (state == AudioSessionStateActive) busy.insert(id); }
+                if (SUCCEEDED(more->GetProcessId(&process)) && process && process != GetCurrentProcessId()) { playing[process] |= state == AudioSessionStateActive; if (state == AudioSessionStateActive) by.emplace(id, process); }
             }
         }
         managers = std::move(kept);
@@ -150,6 +150,7 @@ class Apps {
         for (auto &[_, r] : roots) r.playing = false;
         if (std::any_of(playing.begin(), playing.end(), [&](auto &p) { return !members.count(p.first); })) { snapshot(); for (auto &[process, _] : playing) if (!members.count(process)) adopt(process); }
         for (auto &[process, active] : playing) if (auto m = members.find(process); m != members.end()) if (auto r = roots.find(m->second.root); r != roots.end()) r->second.playing |= active;
+        for (auto &[id, process] : by) { const auto m = members.find(process); const auto r = m == members.end() ? roots.end() : roots.find(m->second.root); busy[id] = r == roots.end() ? "Windows" : r->second.name; }
         std::map<std::string, DWORD> best; // several copies of one program: the one that plays, and no needless switching
         for (auto &[process, r] : roots) {
             const auto b = best.find(r.key); if (b == best.end()) { best[r.key] = process; continue; }
@@ -212,7 +213,8 @@ float softVolume(IAudioEndpointVolume *v, bool &silent) {
 }
 bool plays(IMMDevice *d) { ComPtr<IAudioEndpointVolume> v; bool silent = false; if (SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &v))) softVolume(v.Get(), silent); return !silent; }
 
-Catalog readCatalog(IMMDeviceEnumerator *all, Apps &apps, int64_t &elsewhere) {
+struct Elsewhere { int64_t seen = 0; std::string app, output; };
+Catalog readCatalog(IMMDeviceEnumerator *all, Apps &apps, Elsewhere &elsewhere) {
     Catalog c; std::vector<ComPtr<IMMDevice>> outputs; std::vector<Port> running; readDevices(all, eCapture, c.inputs, nullptr); readDevices(all, eRender, c.outputs, &outputs);
     Port system; system.id = kSystemAudio; system.name = "System audio"; system.kind = "system"; system.rate = kProcessRate; ComPtr<IMMDevice> main; wchar_t *id = nullptr;
     if (SUCCEEDED(all->GetDefaultAudioEndpoint(eRender, eConsole, &main)) && SUCCEEDED(main->GetId(&id))) {
@@ -220,8 +222,10 @@ Catalog readCatalog(IMMDeviceEnumerator *all, Apps &apps, int64_t &elsewhere) {
         if (p != c.outputs.end()) { Port d = *p; d.id = kDefaultOutput; d.kind = "default"; system.device = d.device; if (hearsEverything) system.rate = d.rate; c.outputs.insert(c.outputs.begin(), d); }
     }
     // Sound on a second output would be missing from what the first one plays. Then all of it is collected the slow way, until that has been over for a while.
-    std::set<std::wstring> busy; apps.read(outputs, running, busy); busy.erase(system.device); if (!busy.empty()) elsewhere = now();
-    system.direct = !hearsEverything && !system.device.empty() && (!elsewhere || now() - elsewhere > 30'000'000'000) && plays(main.Get());
+    std::map<std::wstring, std::string> busy; apps.read(outputs, running, busy); busy.erase(system.device);
+    if (!busy.empty()) { const auto &[device, app] = *busy.begin(); const auto p = std::find_if(c.outputs.begin(), c.outputs.end(), [&, device = device](auto &o) { return o.device == device; }); elsewhere = {now(), app, p == c.outputs.end() ? "" : p->name}; }
+    const bool split = elsewhere.seen && now() - elsewhere.seen <= 30'000'000'000; if (split) { c.elsewhereApp = elsewhere.app; c.elsewhereOutput = elsewhere.output; }
+    system.direct = !hearsEverything && !system.device.empty() && !split && plays(main.Get());
     c.inputs.insert(c.inputs.begin(), system); std::sort(running.begin(), running.end(), lessByName); c.inputs.insert(c.inputs.end(), running.begin(), running.end()); return c;
 }
 
@@ -232,7 +236,7 @@ Watcher::Watcher(std::function<void(Catalog)> f) : onChange(std::move(f)), chang
 }
 Watcher::~Watcher() { SetEvent(stopping); thread.join(); CloseHandle(changed); CloseHandle(stopping); }
 void Watcher::run() {
-    const Com com; ComPtr<IMMDeviceEnumerator> all; const auto notifier = Make<Notifier>(changed); Apps apps; Catalog last; bool first = true; int64_t elsewhere = 0;
+    const Com com; ComPtr<IMMDeviceEnumerator> all; const auto notifier = Make<Notifier>(changed); Apps apps; Catalog last; bool first = true; Elsewhere elsewhere;
     const HANDLE events[] = {stopping, changed};
     while (WaitForMultipleObjects(2, events, FALSE, 2000) != WAIT_OBJECT_0) { // new apps are not announced, so look every two seconds
         if (!first && WaitForSingleObject(stopping, 30) == WAIT_OBJECT_0) break; // changes come in bursts
