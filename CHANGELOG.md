@@ -3,7 +3,7 @@
 ## 2.1.0
 
 - **System audio from Windows without the wait.** What the PC plays comes out on the other computer about 37 ms sooner, practically at the same time as on the PC itself. How: docs/LATENCY.md.
-- **System audio from macOS 15 without the wait.** About 7 ms instead of 57 ms. It needs the new driver: Settings → Virtual microphone → Update. While you send system audio, macOS shows *EasyNetworkedAudio* as the output. Volume and mute keep working, and everything is as before when you stop.
+- **System audio from macOS 15 without the wait.** About 7 ms instead of 57 ms. It needs the new driver: Settings → Virtual microphone → Update. While you send system audio, macOS shows *EasyNetworkedAudio* as the output. Volume and mute keep working, and your own output is back when you stop.
 - Both need the whole system audio. Single apps still take about 50 ms there. The app takes the old way by itself wherever the new one is not possible, for example when sound plays on two outputs at once.
 - Windows plays received sound about 8 ms sooner on outputs that only work in 10 ms blocks, such as many from Realtek.
 

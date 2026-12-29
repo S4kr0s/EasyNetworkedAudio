@@ -73,7 +73,7 @@ final class SystemOutput {
     private var real: AudioPort?, monitor: Monitor?
     private var lastLevel: Float = 1, lastMute: UInt32 = 0
     private var gain: Float = 1, silenced = false
-    private var retry = DispatchTime.now()
+    private var retry = DispatchTime.now(), pause = 5.0, opened = DispatchTime.now(), failedOn: AudioObjectID = 0
     private var elsewhere = Elsewhere()
 
     func stop() {
@@ -91,9 +91,14 @@ final class SystemOutput {
         return found
     }
 
-    func fallback() { stop(); retry = .now() + 5 }
+    /// Every try moves all sound to another output and back, so a way that keeps failing is tried less and less.
+    func fallback() {
+        if output != 0, DispatchTime.now() > opened + 60 { pause = 5 }
+        stop(); failedOn = Self.current; retry = .now() + pause; pause = min(pause * 6, 600)
+    }
 
     func update(mic: AudioObjectID, play: Bool) -> AudioPort? {
+        if Self.current != failedOn, output == 0, retry > .now() { pause = 5; retry = .now() } // another output, another chance
         guard DispatchTime.now() >= retry else { return nil }
         if elsewhere.keepsTap(Self.playing(to: output), at: .now()) { stop(); return nil }
         let selected = Self.current
@@ -113,6 +118,7 @@ final class SystemOutput {
         let input = AudioPort(id: ENAReaderUID, name: "EasyNetworkedAudio", channels: 2, rate: 48000, object: reader)
         let destination = AudioPort(id: uid, name: device.string(kAudioObjectPropertyName) ?? uid, channels: 2, rate: device.rate, object: device)
         if real != destination || output != virtual {
+            if output == 0 { opened = .now() }
             monitor = nil; real = destination; output = virtual
             _ = output.setVolume(device.level); _ = output.setMute(device.muted)
             lastLevel = output.level; lastMute = output.muted

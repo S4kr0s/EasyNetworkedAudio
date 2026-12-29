@@ -91,13 +91,35 @@ class Remover {
         const double sure = 6 * noise(best); const bool plain = score[best] > 0.7 * energy && score[best] > sure;
         if (plain && place < 0) place = best;
         else if (plain && best != place && score[best] - score[place] > sure * 0.7 + 1e-6 * energy) place = best;
-        // The same sum tells when it cannot work: strong enough to be seen, yet not seen.
-        if (energy > 12 * std::sqrt(heardEnergy * energy / samples) && score[best] < 0.7 * energy) bad += frames; else if (plain) bad = 0;
+        // The same sum tells when it cannot work: strong enough to be seen, yet not seen, or louder or quieter than what we played.
+        const bool visible = energy > 12 * std::sqrt(heardEnergy * energy / samples), changed = plain && std::fabs(score[best] - energy) > 0.1 * energy + sure;
+        if ((visible && score[best] < 0.7 * energy) || changed) bad += frames; else if (plain) bad = 0;
         if (samples > 4 * rate) { for (double &s : score) s *= 0.5; energy *= 0.5; heardEnergy *= 0.5; samples *= 0.5; }
     }
 
     double rate; uint64_t seen = 0; int64_t anchor = 0; bool anchored = false; int place = -1, checks = 0, turn = 0;
     double score[kPlaces] = {}, energy = 0, heardEnergy = 0, samples = 0, bad = 0;
+};
+
+// Outputs without a volume control of their own hand over the sound after Windows has turned it down, so we turn it up again. What
+// comes now may have been mixed a moment ago, and Windows tells late: when in doubt it stays too quiet, never too loud.
+class Slider {
+  public:
+    explicit Slider(float level) { set(level, INT64_MIN / 2); }
+    void set(float level, int64_t now) { // one thread at a time
+        const unsigned n = count.load(std::memory_order_relaxed); auto &e = past[n % kPast]; e.since.store(now, std::memory_order_relaxed); e.level.store(level, std::memory_order_relaxed); count.store(n + 1, std::memory_order_release);
+    }
+    // What to multiply a block with. `peak`: its loudest sample.
+    float undo(float peak, int64_t now) const {
+        float loudest = 1e-4f; const unsigned n = count.load(std::memory_order_acquire);
+        for (unsigned i = 1; i <= std::min(n, kPast - 1); ++i) { const auto &e = past[(n - i) % kPast]; loudest = std::max(loudest, e.level.load(std::memory_order_relaxed)); if (now - e.since.load(std::memory_order_relaxed) > kHold) break; }
+        return peak > 1.2f * loudest ? 1 : 1 / loudest; // Windows limits to full level before the volume: louder than that means it was turned up just now
+    }
+
+  private:
+    static constexpr unsigned kPast = 16; static constexpr int64_t kHold = 50'000'000; // the longest way from the mixer to us is 20 ms
+    struct Entry { std::atomic<int64_t> since{0}; std::atomic<float> level{1}; };
+    Entry past[kPast]; std::atomic<unsigned> count{0};
 };
 
 } // namespace ena

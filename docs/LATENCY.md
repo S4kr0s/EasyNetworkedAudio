@@ -82,8 +82,9 @@ Both systems have a comfortable way to record what other apps play, and both hol
   output, and it contains the sound we play ourselves. So we keep the output running in its shortest rhythm with a silent
   stream and subtract our own sound, which is in there bit for bit ([echo.h](../app/Windows/Native/src/echo.h)).
 - **macOS 15.** While system audio is sent, the driver of Easy Network Mic adds an output called *EasyNetworkedAudio* and
-  the app makes it the default. What arrives there goes to the network and to the real output. Afterwards, and also when the
-  app crashes, everything is as before within two seconds.
+  the app makes it the default. What arrives there goes to the network and to the real output. Afterwards the app chooses the
+  real output again. When it crashes, the added output disappears within two seconds and macOS chooses: in our test the one
+  from before.
 
 Measured with clicks from the moment they leave the output of the sending computer until they come out of a Mac mini, by
 cable, *Fastest*. The Mac mini had a load average of 40 to 85 from other work.
@@ -102,12 +103,15 @@ both directions at once.
 **Where the slow way remains.** The app switches by itself:
 
 - Only one app is sent, not the whole system audio (Windows about 45 ms, macOS 15 about 53 ms).
-- Windows: other apps play on a second output at the same time, the output has no own mute and is muted, or an effect changes
-  the sound after us. Half a minute after that has ended, the fast way is back.
-- Windows: outputs that hand over their sound late or changed. Voicemeeter and virtual cables take about 100 ms, and Oculus'
-  virtual headphones add a full-scale mark every 30 ms.
-- macOS 15: an app plays straight to an output of its own choice, the driver is missing or older than 2.1, or the app may not
-  use the microphone (macOS counts the hidden recording side of the driver as one).
+- Windows: other apps play on a second output at the same time, the output has no own mute and is muted, it has more
+  than two channels, or an effect changes the sound after us. Half a minute after the second output is quiet, the fast
+  way is back; an output with an effect stays slow until the app starts again. Windows is asked every two seconds, so a
+  short sound on a second output can be missed.
+- Windows: outputs that hand over their sound late or changed. Voicemeeter and virtual cables take about 100 ms, and
+  Oculus' virtual headphones add a full-scale mark every 30 ms.
+- macOS 15: an app plays straight to an output of its own choice (missing for the first three seconds), the driver is
+  missing or older than 2.1, or the app may not use the microphone (macOS counts the hidden recording side of the driver
+  as one).
 
 Some Realtek drivers only work in blocks of 10 ms. There the fast way takes 11 ms instead of 53 ms on Windows.
 
