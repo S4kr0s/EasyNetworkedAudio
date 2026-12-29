@@ -75,15 +75,19 @@ class Handover {
         if (now - turned > kMemory) { worst[1] = turned ? worst[0] : 0; worst[0] = 0; turned = now; }
         worst[0] = std::max(worst[0], now - plan); if (now - plan > kRest) heldUp = now;
     }
-    // A block came too late at about `now`. If we were not held up, this device takes blocks earlier than others.
-    void missed(int64_t now) { if (now - heldUp > 200'000'000) least = std::min(spare() + kStep, most); }
+    // A block came too late at about `now`. If we were not held up, or it keeps happening, this device takes blocks earlier than others.
+    // Steam's virtual microphone wakes us unevenly, which looks like being held up, and takes two blocks at once several times a second.
+    void missed(int64_t now) {
+        if (now - counted > 5'000'000'000) { counted = now; misses = 0; }
+        if (now - heldUp > 200'000'000 || ++misses > 15) least = std::min(spare() + kStep, most);
+    }
     int64_t spare() const { return std::clamp(std::max(worst[0], worst[1]) + kRest, least, most); } // from writing to the next request
     int64_t cushion() const { return std::max<int64_t>(spare() - block, 0); }                       // to keep in the device beyond one block
 
   private:
     static constexpr int64_t kRest = 800'000, kStep = 750'000, kMemory = 60'000'000'000;
     const int64_t block; int64_t least; const int64_t most;
-    int64_t due = 0, plan = 0, turned = 0, heldUp = 0, worst[2] = {0, 0};
+    int misses = 0; int64_t due = 0, plan = 0, turned = 0, heldUp = 0, counted = 0, worst[2] = {0, 0};
 };
 
 // Single samples near full level with nothing like them on either side: no sound, but a mark that a driver put in.
