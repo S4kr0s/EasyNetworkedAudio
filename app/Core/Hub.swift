@@ -53,6 +53,7 @@ public enum PairingStep: Equatable, Sendable { case idle, calling, compare(name:
 public final class Hub {
     private let queue = DispatchQueue(label: "de.sakros.ena.hub", qos: .userInitiated), onStatus: (Status) -> Void, onSettings: (Settings) -> Void
     private var engine: OpaquePointer?, settings: Settings, catalog = Catalog(), status = Status(), timer: DispatchSourceTimer?, mic: OpaquePointer?, activity: NSObjectProtocol?
+    private let systemOutput = SystemOutput()
     private struct SendKey: Equatable { var port: AudioPort, left: Int, right: Int, mute: Bool, mode: Mode }
     private struct ReceiveKey: Equatable { var port: AudioPort, pair: Int, mode: Mode }
     private var captures = [Int: (key: SendKey, device: Capture)](), playbacks = [String: (key: ReceiveKey, device: Playback)]()
@@ -70,7 +71,7 @@ public final class Hub {
     }
     public func stop() {
         queue.sync {
-            timer?.cancel(); timer = nil; captures.values.forEach { $0.device.stop() }; captures = [:]; playbacks.values.forEach { $0.device.stop() }; playbacks = [:]
+            timer?.cancel(); timer = nil; systemOutput.stop(); captures.values.forEach { $0.device.stop() }; captures = [:]; playbacks.values.forEach { $0.device.stop() }; playbacks = [:]
             micPumpDestroy(mic); mic = nil; ena_destroy(engine); engine = nil; if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
         }
     }
@@ -148,8 +149,15 @@ public final class Hub {
 
     private func updateSends(_ engine: OpaquePointer, _ next: inout Status) {
         let online = Set(next.peers.filter(\.online).map(\.id)); for id in captures.keys where !settings.sends.contains(where: { $0.id == id }) { captures.removeValue(forKey: id)?.device.stop() }
+        var reader: AudioPort?
+        if #unavailable(macOS 26) {
+            if catalog.driver == .current, let play = SystemOutput.localPlayback(settings, online: online),
+               let mic = catalog.outputs.first(where: { $0.isMic }), AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+                reader = systemOutput.update(mic: mic.object, play: play)
+            } else { systemOutput.stop() }
+        }
         for r in settings.sends {
-            let on = r.on && !settings.paused; var s = SendStatus(); let name = "send \(r.id)", targets = settings.peers.filter { online.contains($0.id) && r.targets.contains($0.id) }.map(\.handle), port = catalog.inputs.first { $0.id == r.source }
+            let on = r.on && !settings.paused; var s = SendStatus(); let name = "send \(r.id)", targets = settings.peers.filter { online.contains($0.id) && r.targets.contains($0.id) }.map(\.handle), port = (r.source == AudioPort.mix ? reader : nil) ?? catalog.inputs.first { $0.id == r.source }
             let key = port.map { SendKey(port: $0, left: r.left, right: r.right, mute: r.mute, mode: settings.mode) }
             if let open = captures[r.id], !on || targets.isEmpty || key == nil || open.key != key! { captures.removeValue(forKey: r.id); open.device.stop() }
             if on, !catalog.inputs.isEmpty, port == nil { s.error = L("This source is not available right now.") }
@@ -159,6 +167,10 @@ public final class Hub {
             }
             if let c = captures[r.id] { var t = targets; ena_source_targets(c.device.source, &t, Int32(t.count)); s.running = true; s.rate = c.device.rate } else if on, s.error == nil { s.error = failures[name]?.text }
             next.sends[r.id] = s
+        }
+        if let reader, !captures.values.contains(where: { $0.key.port == reader }) {
+            systemOutput.fallback()
+            for r in settings.sends where r.source == AudioPort.mix { failures["send \(r.id)"] = nil }
         }
     }
     private func updateReceives(_ engine: OpaquePointer, _ next: inout Status) {
