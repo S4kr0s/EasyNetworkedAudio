@@ -24,6 +24,7 @@
     <ClCompile Include="$(CoreRoot)vendor\monocypher\monocypher.c" />
     <ClInclude Include="include\ena_hub.h" />
     <ClInclude Include="src\audio.h" />
+    <ClInclude Include="src\echo.h" />
     <ClInclude Include="src\hub.h" />
     <ClInclude Include="src\json.h" />
     <ClInclude Include="src\settings.h" />
