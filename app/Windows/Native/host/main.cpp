@@ -22,7 +22,7 @@ void write(const std::string &path, const std::string &content) {
 std::string summary(const ena::Json &s) {
     std::string out; char b[512]; const auto error = [](const ena::Json &j) { return j["error"].str("-"); };
     for (auto &[_, p] : s["peers"].items) { std::snprintf(b, sizeof b, "peer %s online %d wireless %d rtt %.2f at %s\n", p["name"].str().c_str(), p["online"].yes(), p["wireless"].yes(), p["roundTrip"].num(), p["address"].str().c_str()); out += b; }
-    for (auto &[_, p] : s["sends"].items) { std::snprintf(b, sizeof b, "send %d running %s rate %d error %s\n", p["id"].whole(), p["running"].yes() ? "true" : "false", p["rate"].whole(), error(p).c_str()); out += b; }
+    for (auto &[_, p] : s["sends"].items) { std::snprintf(b, sizeof b, "send %d running %s rate %d direct %d error %s\n", p["id"].whole(), p["running"].yes() ? "true" : "false", p["rate"].whole(), p["direct"].yes(), error(p).c_str()); out += b; }
     for (auto &[_, p] : s["receives"].items) {
         std::snprintf(b, sizeof b, "receive %s:%d running %d latency %.2f margin %.2f drift %.1f gaps %.0f error %s\n", p["peer"].str().c_str(), p["stream"].whole(), p["running"].yes(), p["latency"].num(), p["margin"].num(), p["drift"].num(), p["gaps"].num(), error(p).c_str()); out += b;
     }
