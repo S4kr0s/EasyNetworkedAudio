@@ -122,6 +122,31 @@ plays it, and the shortest block is 2.9 ms. We found no way around that without 
 Realtek driver that only knows 10 ms blocks it was 53 ms on a PC busy with a game (one run each). Since 2.1 we hand each block over just before
 it is needed instead of right away, which saves 7 to 8 ms: 37 ms. The rest is network packets which that PC passes on up to 26 ms late.
 
+## Cable and Wi-Fi at the same time
+
+A computer on both answers at two addresses. Over Wi-Fi the MacBook here stopped receiving for 150 ms twice a second. The app
+compared average round trips, so a cable with a few packets 25 ms late could look slower than Wi-Fi, and the sound moved
+there. Now the best round trip of the last 10 seconds decides. The test
+`sound_stays_on_the_cable_when_packets_come_late_for_a_moment` sent 7461 packets over Wi-Fi before and none since. In 70
+seconds on the real computers with copies running, neither version left the cable.
+
+## While a file is copied over the same cable
+
+A copy at full gigabit speed fills the queue of the sending computer's network card, and every packet waits in it, also those
+to other computers. Measured with a packet every 2 ms:
+
+| Sender | Wait without a copy | During a copy |
+| --- | --- | --- |
+| Mac mini (Aquantia) | 0.2 ms | 16.5 ms |
+| Windows mini PC | 0.2 ms | 19.4 ms |
+
+The player bridges that: no dropout from the Mac mini to the PC during 5 seconds of copying, the delay went from 11 to 22 ms
+and back. Marking the packets as voice (macOS service type, DSCP, qWAVE) changes nothing, because the systems sort packets
+before the card's queue, not in it. What helps is keeping everything else just below the speed of the line. That needs
+administrator rights and is not in the app: on the PC, TCP held at 900 Mbit/s (`New-NetQosPolicy`) brought the wait to
+0.5 ms (99 %: 8.6 ms) and made the copy 8 % slower. On the Mac, `ifconfig en0 tbr` does the same; it was only tried in the
+virtual machine.
+
 ## Limits
 
 - macOS 15 was only measured in a virtual machine, not on a real Mac. Inside that machine alone, from one app to Easy Network
